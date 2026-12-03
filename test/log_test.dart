@@ -276,6 +276,72 @@ not a frame
     });
   });
 
+  group('MF4 details', () {
+    test('an unfinalised file reads to the end of its last data block', () async {
+      // What a crash mid-recording leaves, and how CANedge loggers write
+      // every file: the last DT block still has the bare header's length.
+      final bytes = await encodeLog(LogFormat.mf4, sample, start: t0);
+      final d = ByteData.sublistView(bytes);
+      bytes.setAll(0, ascii.encode('UnFinMF '));
+      d.setUint16(60, 0x05, Endian.little);
+      var dt = bytes.length - 4;
+      while (String.fromCharCodes(bytes, dt, dt + 4) != '##DT') {
+        dt--;
+      }
+      d.setUint64(dt + 8, 24, Endian.little);
+      expect(decodeLog(LogFormat.mf4, bytes).frames.map(describe), sample.map(describe));
+    });
+
+    test('constant fields and a DLC table, as CANedge loggers write them', () async {
+      // One group per bus and frame type: BusChannel, IDE and Dir are
+      // zero-bit fields whose conversion gives the constant, and DataLength
+      // is the DLC with a DLC -> length table.
+      final fd = [
+        for (final n in [12, 64])
+          CanFrame(id: 0x123, fd: true, brs: true, data: b(List.filled(n, n)), timestamp: t0),
+      ];
+      final bytes = BytesBuilder()..add(await encodeLog(LogFormat.mf4, fd, start: t0));
+      int cc(int type, List<double> values) {
+        final at = bytes.length;
+        final w = ByteData(24 + 4 * 8 + 24 + 8 * values.length);
+        w.setUint64(8, w.lengthInBytes, Endian.little);
+        w.setUint64(16, 4, Endian.little);
+        w.setUint8(56, type);
+        w.setUint16(62, values.length, Endian.little);
+        for (var i = 0; i < values.length; i++) {
+          w.setFloat64(80 + 8 * i, values[i], Endian.little);
+        }
+        bytes.add(Uint8List.view(w.buffer)..setAll(0, ascii.encode('##CC')));
+        return at;
+      }
+
+      final constant = {'BusChannel': cc(1, [2, 0]), 'IDE': cc(1, [1, 0]), 'Dir': cc(1, [1, 0])};
+      final dlcTable = cc(5, [for (var dlc = 0; dlc < 16; dlc++) ...[dlc.toDouble(), dlcToLength(dlc, fd: true).toDouble()]]);
+      final out = bytes.takeBytes();
+      final d = ByteData.sublistView(out);
+      String text(int at) => ascii.decode(out.sublist(at + 24, out.indexOf(0, at + 24)));
+      for (var at = 64; ascii.decode(out.sublist(at, at + 4)) != '##DT';) {
+        if (ascii.decode(out.sublist(at, at + 4)) == '##CN') {
+          final name = text(d.getUint64(at + 40, Endian.little));
+          final field = name.startsWith('CAN_DataFrame.') ? name.substring(14) : '';
+          if (constant.containsKey(field)) {
+            d.setUint64(at + 56, constant[field]!, Endian.little);
+            out[at + 88] = 6; // virtual data channel
+            d.setUint32(at + 96, 0, Endian.little); // no bits in the record
+          } else if (field == 'DataLength') {
+            d.setUint64(at + 56, dlcTable, Endian.little);
+            d.setUint32(at + 92, 13, Endian.little); // the DLC byte
+          }
+        }
+        at += d.getUint64(at + 8, Endian.little);
+      }
+      expect(decodeLog(LogFormat.mf4, out).frames.map(describe), [
+        'ch1 tx x00000123 fd brs [${List.filled(12, '0C').join(' ')}]',
+        'ch1 tx x00000123 fd brs [${List.filled(64, '40').join(' ')}]',
+      ]);
+    });
+  });
+
   group('CSV details', () {
     test('quoted error text and broken rows', () {
       const text = '''timestamp,channel,direction,id,extended,dlc,data
