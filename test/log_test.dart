@@ -288,6 +288,25 @@ short,row
       expect(log.frames.single.error, 'said "no", twice');
       expect(log.skipped, 3);
     });
+
+    test('CANsub and CANedge CSV', () {
+      const text = '''TimestampEpoch;BusChannel;ID;IDE;DLC;DataLength;Dir;EDL;BRS;ESI;RTR;DataBytes
+1767225600.000100;1;110;0;8;8;0;0;0;0;0;0102030405060708
+1767225600.0009;2;18FE6FFE;1;2;2;1;0;0;0;0;AABB
+1767225600.001000;1;7FF;0;0;0;0;0;0;0;1;
+1767225600.002000;2;300;0;9;12;0;1;1;0;0;000102030405060708090A0B
+1767225600.003000;1;zz;0;0;0;0;0;0;0;0;
+''';
+      final log = decodeLog(LogFormat.csv, b(utf8.encode(text)));
+      expect(log.frames.map(describe), [
+        'ch0 rx 110 [01 02 03 04 05 06 07 08]',
+        'ch1 tx x18FE6FFE [AA BB]',
+        'ch0 rx 7FF rtr []',
+        'ch1 rx 300 fd brs [00 01 02 03 04 05 06 07 08 09 0A 0B]',
+      ]);
+      expect(log.frames[1].timestamp.microsecondsSinceEpoch, 1767225600000900);
+      expect(log.skipped, 1);
+    });
   });
 
   group('broken files', () {

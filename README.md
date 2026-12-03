@@ -153,7 +153,7 @@ asammdf in both directions:
 | ASAM MDF 4.1 | `.mf4` `.mdf` | CANape, CANoe, asammdf, CANedge — standard CAN bus-logging layout; reads DT/DZ/DL/HL data, sorted and unsorted |
 | candump | `.log` | Linux can-utils (`candump -l`, `canplayer`), python-can |
 | PCAN trace | `.trc` | PCAN-View (writes 2.1, reads 1.x and 2.x) |
-| CSV | `.csv` | spreadsheets |
+| CSV | `.csv` | spreadsheets; reads [CANsub](https://www.csselectronics.com/products/can-fd-usb-interface-ethernet-cansub-2) (webCAN) and [CANedge](https://www.csselectronics.com/products/can-bus-data-logger-4g-lte-canedge3-gnss) (mdf2csv) CSV too |
 
 ## CI/CD
 

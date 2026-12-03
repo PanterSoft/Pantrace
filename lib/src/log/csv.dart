@@ -6,6 +6,12 @@
 //   2026-09-26T09:30:00.200000,1,error,,,,"bus off"
 //
 // dlc is the payload length in bytes. flags lists RTR, FD, BRS and ESI.
+//
+// Also read: the CSV of CSS Electronics' CANsub (webCAN, python-can-cansub)
+// and CANedge (mdf2csv), semicolon-separated with epoch seconds:
+//
+//   TimestampEpoch;BusChannel;ID;IDE;DLC;DataLength;Dir;EDL;BRS;ESI;RTR;DataBytes
+//   1767225600.000100;1;110;0;8;8;0;0;0;0;0;0102030405060708
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -32,9 +38,11 @@ class CsvWriter extends LogWriter {
 }
 
 DecodedLog readCsv(Uint8List bytes) {
+  final lines = const LineSplitter().convert(utf8.decode(bytes, allowMalformed: true));
+  if (lines.isNotEmpty && lines.first.startsWith('TimestampEpoch;')) return _readEpochCsv(lines);
   final frames = <CanFrame>[];
   var skipped = 0;
-  for (final line in const LineSplitter().convert(utf8.decode(bytes, allowMalformed: true))) {
+  for (final line in lines) {
     if (line.isEmpty || line.startsWith('timestamp,')) continue;
     final c = line.split(',');
     if (c.length < 7) {
@@ -64,10 +72,6 @@ DecodedLog readCsv(Uint8List bytes) {
       skipped++;
       continue;
     }
-    final data = Uint8List(hex.length ~/ 2);
-    for (var i = 0; i < data.length; i++) {
-      data[i] = int.parse(hex.substring(2 * i, 2 * i + 2), radix: 16);
-    }
     frames.add(CanFrame(
       id: id,
       extended: c[4] == 'true',
@@ -75,9 +79,58 @@ DecodedLog readCsv(Uint8List bytes) {
       fd: fd,
       brs: flags.contains('BRS'),
       esi: flags.contains('ESI'),
-      data: data,
+      data: _bytes(hex),
       timestamp: t,
       direction: c[2] == 'tx' ? FrameDirection.tx : FrameDirection.rx,
+      channel: ch - 1,
+    ));
+  }
+  return DecodedLog(frames, skipped);
+}
+
+Uint8List _bytes(String hex) {
+  final data = Uint8List(hex.length ~/ 2);
+  for (var i = 0; i < data.length; i++) {
+    data[i] = int.parse(hex.substring(2 * i, 2 * i + 2), radix: 16);
+  }
+  return data;
+}
+
+/// The CANsub / CANedge CSV, columns found by name.
+DecodedLog _readEpochCsv(List<String> lines) {
+  final col = {for (final (i, name) in lines.first.split(';').indexed) name.trim(): i};
+  final frames = <CanFrame>[];
+  var skipped = 0;
+  for (final line in lines.skip(1)) {
+    if (line.isEmpty) continue;
+    final c = line.split(';');
+    String at(String name) {
+      final i = col[name];
+      return i != null && i < c.length ? c[i].trim() : '';
+    }
+
+    // Epoch seconds with up to 6 decimals, parsed exactly.
+    final t = RegExp(r'^(\d+)(?:\.(\d{1,6})\d*)?$').firstMatch(at('TimestampEpoch'));
+    final ch = int.tryParse(at('BusChannel'));
+    final id = int.tryParse(at('ID'), radix: 16);
+    final fd = at('EDL') == '1';
+    final hex = at('DataBytes');
+    if (t == null || ch == null || id == null || hex.length.isOdd ||
+        hex.length > (fd ? 128 : 16) || !RegExp(r'^[0-9A-Fa-f]*$').hasMatch(hex)) {
+      skipped++;
+      continue;
+    }
+    frames.add(CanFrame(
+      id: id,
+      extended: at('IDE') == '1',
+      rtr: at('RTR') == '1',
+      fd: fd,
+      brs: fd && at('BRS') == '1',
+      esi: fd && at('ESI') == '1',
+      data: _bytes(hex),
+      timestamp: DateTime.fromMicrosecondsSinceEpoch(
+          int.parse(t[1]!) * 1000000 + int.parse((t[2] ?? '').padRight(6, '0'))),
+      direction: at('Dir') == '1' ? FrameDirection.tx : FrameDirection.rx,
       channel: ch - 1,
     ));
   }
