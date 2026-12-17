@@ -21,6 +21,8 @@ void main() {
       final tools = tester.getRect(find.text('Log files')).bottom;
       expect(tools, lessThan(size.height * 0.4), reason: 'toolbar too tall at $size');
 
+      expect(tester.getTopLeft(find.text('CAN1')).dx, 12); // in line with the table
+
       // Each bus keeps its own rows; none of CAN2 shares a line with CAN1.
       await tester.tap(find.text('Add CAN2'));
       await tester.pumpAndSettle();

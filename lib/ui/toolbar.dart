@@ -9,7 +9,8 @@ class _Toolbar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final session = state.session;
-    return Padding(
+    return Container(
+      width: double.infinity, // or the rows float in the middle
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

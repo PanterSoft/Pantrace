@@ -15,14 +15,13 @@ back. One Flutter codebase, no native plugin code.
 ## Features
 
 - **CAN FD** — per channel, *Advanced → Mode* picks classic CAN or an FD data
-  bitrate (1–8 Mbit/s);
-  up to 64-byte payloads, BRS and ESI shown in the trace, sent from the Send
-  dialog, recorded, replayed and exported in every log format. Long payloads
-  open into 16-byte lines in the grouped view; bus load accounts for the
-  faster data phase
-- **Two channels** — *Add CAN2* gives you a second bus: independent interfaces and bitrates,
-  traced side by side with a CH column; the same id on both buses lands on
-  adjacent rows, so gateway forwarding is easy to compare
+  bitrate (1–8 Mbit/s); up to 64-byte payloads, BRS and ESI shown in the trace,
+  sent from the Send dialog, recorded, replayed and exported in every log
+  format. Long payloads open into 16-byte lines in the grouped view; bus load
+  accounts for the faster data phase
+- **Two channels** — *Add CAN2* gives you a second bus: independent interfaces
+  and bitrates, traced side by side with a CH column; the same id on both buses
+  lands on adjacent rows, so gateway forwarding is easy to compare
 - **Grouped view** — one row per id with count, cycle time and per-byte change
   highlighting (the CANoe "fixed" trace); click a column header to sort, click
   again to flip
@@ -51,12 +50,12 @@ back. One Flutter codebase, no native plugin code.
 - **Statistics** — frames/s and per-channel bus load
 - **Remembers your setup** — interface, bitrate, mode, DBC and CAN2 are back at
   the next start; nothing connects or is shared by itself
-- **Share** (*Advanced → Share with other tools*) — re-expose whatever adapter is connected as an SLCAN device, so
-  python-can, SavvyCAN, cangaroo or `slcand` use it alongside Pantrace:
-  `socket://127.0.0.1:20100` on every OS, plus a virtual serial port
-  (`/dev/ttys…`, shown in the status line) on macOS and Linux. Frames go both
-  ways; the bitrate stays Pantrace's. FD frames use the CANable 2.0 SLCAN
-  extension, so FD-aware clients get them intact.
+- **Share** (*Advanced → Share with other tools*) — re-expose whatever adapter
+  is connected as an SLCAN device, so python-can, SavvyCAN, cangaroo or
+  `slcand` use it alongside Pantrace: `socket://127.0.0.1:20100` on every OS,
+  plus a virtual serial port (`/dev/ttys…`, shown in the status line) on macOS
+  and Linux. Frames go both ways; the bitrate stays Pantrace's. FD frames use
+  the CANable 2.0 SLCAN extension, so FD-aware clients get them intact.
 
 ## Install
 
@@ -112,8 +111,8 @@ the status line says what to install.
   first or start the app with `sudo`.
 - **SLCAN** — only ports answering the `V` query with SLCAN framing are listed,
   plus known adapters by USB descriptor; Bluetooth and debug consoles are never
-  probed. Use *Advanced → List all serial ports* for firmware that doesn't answer `V`. Bitrates
-  come from the fixed S0–S8 table (10k–1M).
+  probed. Use *Advanced → List all serial ports* for firmware that doesn't
+  answer `V`. Bitrates come from the fixed S0–S8 table (10k–1M).
 - **Virtual SLCAN** — a program emulating an SLCAN adapter on a pseudo-terminal
   is listed when it links the pty as `/tmp/slcan*` (e.g. a network-to-CAN
   bridge). Pantrace opens it directly, since libserialport can't open ptys.
