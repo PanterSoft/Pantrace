@@ -155,15 +155,17 @@ class _SendDialogState extends State<_SendDialog> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              SegmentedButton<int>(
-                segments: [
-                  for (final (i, c) in widget.state.session.channels.indexed)
-                    ButtonSegment(
-                        value: i, enabled: c.connected, label: Text('CAN${i + 1}')),
-                ],
-                selected: {channel},
-                onSelectionChanged: (s) => setState(() => channel = s.first),
-              ),
+              if (widget.state.session.visibleChannels > 1)
+                SegmentedButton<int>(
+                  segments: [
+                    for (final (i, c) in widget.state.session.channels.indexed
+                        .take(widget.state.session.visibleChannels))
+                      ButtonSegment(
+                          value: i, enabled: c.connected, label: Text('CAN${i + 1}')),
+                  ],
+                  selected: {channel},
+                  onSelectionChanged: (s) => setState(() => channel = s.first),
+                ),
               if (messages.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 DropdownButtonFormField<DbcMessage?>(
