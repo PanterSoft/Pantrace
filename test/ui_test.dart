@@ -337,7 +337,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 200));
       await tester.pump();
       expect(state.model.statusLog.last, contains('sharing bus as SLCAN on socket://'));
-      expect(state.channels[0].share, isNotNull);
+      expect(state.session.channels[0].share, isNotNull);
 
       // A frame sent from the UI is relayed to share clients too.
       await tester.tap(find.text('Send'));
@@ -362,7 +362,7 @@ void main() {
       await tester.tap(find.text('Share').first);
       await Future<void>.delayed(const Duration(milliseconds: 100));
       await tester.pump();
-      expect(state.channels[0].share, isNull);
+      expect(state.session.channels[0].share, isNull);
 
       bus.breakFrames = true;
       await tester.tap(find.text('Share').first);
@@ -422,7 +422,7 @@ void main() {
     final TraceModel model = state.model;
 
     await pick(tester, 'bitrate0', '250 kbit/s');
-    expect(state.channels[0].bitrate, 250000);
+    expect(state.session.channels[0].bitrate, 250000);
 
     final slcan = backendById('slcan') as SlcanBackend;
     await tester.tap(find.text('All ports'));
@@ -709,7 +709,7 @@ void main() {
       expect(find.text('4 frames, 0.000000 s'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
-      expect(state.replay, isNull);
+      expect(state.session.replay, isNull);
 
       picker.next = _MemFile('r.log', Uint8List.fromList(log.codeUnits));
       await menu(tester, 'Replay log file…');
@@ -728,10 +728,10 @@ void main() {
       await tester.tap(find.text('Start'));
       await tester.pump();
       await tester.pump();
-      expect(state.replay.running, isTrue);
+      expect(state.session.replay.running, isTrue);
       await tester.tap(find.byTooltip('Stop replay'));
       await tester.pumpAndSettle();
-      expect(state.replay.running, isFalse);
+      expect(state.session.replay.running, isFalse);
     });
   });
 
@@ -769,19 +769,19 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('Stop all'));
     await tester.pump();
-    expect(state.tx.running, 0);
+    expect(state.session.tx.running, 0);
     await tester.tap(inDialog(find.byTooltip('Remove')));
     await tester.pumpAndSettle();
-    expect(state.tx.jobs, isEmpty);
+    expect(state.session.tx.jobs, isEmpty);
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
 
     // Disconnecting stops what that channel was sending.
-    state.tx.add(0, frame(0x10, [1]), const Duration(milliseconds: 50));
+    state.session.tx.add(0, frame(0x10, [1]), const Duration(milliseconds: 50));
     await tester.tap(find.text('Disconnect'));
     await tester.pumpAndSettle();
-    expect(state.tx.running, 0);
-    state.tx.jobs.clear();
+    expect(state.session.tx.running, 0);
+    state.session.tx.jobs.clear();
   });
 
   testWidgets('send dialog composes a frame from DBC signal values', (tester) async {
@@ -907,10 +907,10 @@ void main() {
     await tester.pumpAndSettle();
 
     // A cyclic FD frame on a classic channel stops with the reason.
-    state.tx.add(0, CanFrame(id: 1, fd: true, data: Uint8List(8)), const Duration(seconds: 1));
+    state.session.tx.add(0, CanFrame(id: 1, fd: true, data: Uint8List(8)), const Duration(seconds: 1));
     await tester.pump();
-    expect(state.tx.jobs.single.error, contains('not in CAN FD mode'));
-    state.tx.jobs.clear();
+    expect(state.session.tx.jobs.single.error, contains('not in CAN FD mode'));
+    state.session.tx.jobs.clear();
   });
 
   testWidgets('live view switches between absolute, relative and delta time', (tester) async {
