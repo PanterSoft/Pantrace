@@ -26,10 +26,10 @@ build: deps ## Release build for $(OS)
 run: deps ## Run on $(OS)
 	flutter run -d $(OS) $(DEFINES)
 
-test: deps ## Run tests (builds a local libserialport so SLCAN tests run for real)
+test: deps ## Run tests (builds a local libserialport so SLCAN tests run for real; TZ has summer time)
 	@[ -f build/test/libserialport.$(if $(filter Darwin,$(UNAME)),dylib,so) ] || \
 		tools/build-test-libserialport.sh
-	LIBSERIALPORT_PATH=$(CURDIR)/build/test/libserialport.$(if $(filter Darwin,$(UNAME)),dylib,so) \
+	TZ=Europe/Berlin LIBSERIALPORT_PATH=$(CURDIR)/build/test/libserialport.$(if $(filter Darwin,$(UNAME)),dylib,so) \
 		flutter test --coverage
 
 analyze: deps ## Static analysis

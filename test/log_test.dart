@@ -223,6 +223,10 @@ End TriggerBlock
       final t = DateTime(2026, 9, 26, 14, 30, 0, 123);
       expect(fromOleDate(oleDate(t)).difference(t).inMicroseconds.abs(), lessThan(5));
       expect(oleDate(DateTime(1899, 12, 31)), 1.0);
+      // Noon is .5 in winter and in summer time (make test sets a TZ with DST).
+      expect(oleDate(DateTime(2026, 1, 15, 12)) % 1, 0.5);
+      expect(oleDate(DateTime(2026, 7, 15, 12)) % 1, 0.5);
+      expect(fromOleDate(46291.5), DateTime(2026, 9, 26, 12));
     });
 
     test('version 1.1 files from PCAN-View', () {
