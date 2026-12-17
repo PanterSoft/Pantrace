@@ -179,7 +179,7 @@ class _AdvancedMenu extends StatelessWidget {
           ),
         ),
         MenuItemButton(
-          onPressed: dbc == null ? null : () => session.model.clearDbc(ch),
+          onPressed: dbc == null ? null : () => session.unloadDbc(ch),
           child: Text(dbc == null ? 'Unload DBC' : 'Unload $dbc'),
         ),
         const Divider(height: 1),

@@ -109,6 +109,7 @@ class _TracerPageState extends State<TracerPage> {
   @override
   void initState() {
     super.initState();
+    session.restore();
     session.addListener(() => setState(() {}));
     session.refreshDevices();
     _checkUpdate();
@@ -177,7 +178,8 @@ class _TracerPageState extends State<TracerPage> {
     final file = await FilePicker.pickFile(dialogTitle: 'Open DBC database');
     if (file == null) return;
     try {
-      session.loadDbc(ch, file.name, await file.readAsBytes());
+      session.loadDbc(ch, file.name, await file.readAsBytes(),
+          file: file.uri.isScheme('file') ? file.uri.toFilePath() : null);
     } catch (e) {
       _toast('$e');
     }
@@ -317,13 +319,13 @@ class _TracerPageState extends State<TracerPage> {
             onSelected: () => _loadDbc(0),
           ),
           PlatformMenuItem(label: 'Close DBC for CAN1',
-              onSelected: () => model.clearDbc(0)),
+              onSelected: () => session.unloadDbc(0)),
           PlatformMenuItem(
             label: 'Open DBC for CAN2…',
             onSelected: () => _loadDbc(1),
           ),
           PlatformMenuItem(label: 'Close DBC for CAN2',
-              onSelected: () => model.clearDbc(1)),
+              onSelected: () => session.unloadDbc(1)),
           PlatformMenuItemGroup(members: [
             PlatformMenuItem(
               label: 'Open Log File…',

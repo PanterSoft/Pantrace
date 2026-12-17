@@ -3,6 +3,7 @@
 // the UI; the page renders this state and calls these methods.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
@@ -11,6 +12,7 @@ import 'can.dart';
 import 'dbc.dart';
 import 'log/log.dart';
 import 'registry.dart';
+import 'settings.dart';
 import 'share.dart';
 import 'trace.dart';
 import 'transmit.dart';
@@ -20,6 +22,13 @@ class Channel {
   CanBus? bus;
   CanShare? share;
   CanDevice? device;
+
+  /// The interface the user last chose, also while it is unplugged and
+  /// [device] is a stand-in.
+  CanDevice? chosen;
+
+  /// File the loaded DBC came from, to load it again next time.
+  String? dbcFile;
   int bitrate = 500000;
 
   /// CAN FD data-phase bitrate; null runs the channel as classic CAN.
@@ -45,6 +54,9 @@ class Session extends ChangeNotifier {
   late final tx = TxScheduler(sendFrame);
   LogReplay? replay;
   bool _disposed = false;
+
+  /// Loading a DBC while restoring must not save the half-restored setup.
+  bool _restoring = false;
 
   bool get anyConnected => channels.any((c) => c.connected);
 
@@ -73,8 +85,57 @@ class Session extends ChangeNotifier {
     super.dispose();
   }
 
+  // --- remembered setup ------------------------------------------------------
+
+  /// Brings back the last setup. Nothing is connected or shared by itself.
+  void restore() {
+    final s = loadSettings();
+    _restoring = true;
+    final slcan = backendById('slcan');
+    if (slcan is SlcanBackend && s['allPorts'] is bool) slcan.probe = !s['allPorts'];
+    final saved = s['channels'];
+    for (final (i, c) in channels.indexed) {
+      final v = saved is List && i < saved.length ? saved[i] : null;
+      if (v is! Map) continue;
+      if (v case {'backend': final String b, 'address': final String a}) {
+        c.chosen = CanDevice(b, a, a);
+      }
+      // Only values the dropdowns offer.
+      if (kStandardBitrates.contains(v['bitrate'])) c.bitrate = v['bitrate'];
+      if (kFdDataBitrates.contains(v['dataBitrate'])) c.dataBitrate = v['dataBitrate'];
+      if (v['dbc'] case final String path) {
+        try {
+          final f = File(path);
+          loadDbc(i, f.uri.pathSegments.last, f.readAsBytesSync(), file: path);
+        } catch (e) {
+          model.addStatus('CAN${i + 1}: $path not loaded again: $e');
+        }
+      }
+    }
+    final n = s['visibleChannels'];
+    visibleChannels = n is int ? n.clamp(1, channels.length) : 1;
+    _restoring = false;
+    _changed();
+  }
+
+  void _save() => saveSettings({
+        'visibleChannels': visibleChannels,
+        'allPorts': allPorts,
+        'channels': [
+          for (final c in channels)
+            {
+              'backend': c.chosen?.backend,
+              'address': c.chosen?.address,
+              'bitrate': c.bitrate,
+              'dataBitrate': c.dataBitrate,
+              'dbc': c.dbcFile,
+            },
+        ],
+      });
+
   void showChannels(int n) {
     visibleChannels = n;
+    _save();
     _changed();
   }
 
@@ -93,25 +154,38 @@ class Session extends ChangeNotifier {
     devices = found;
     for (final (i, c) in channels.indexed) {
       if (c.device != null && !found.contains(c.device)) c.device = null;
+      // The chosen interface wins as soon as it is plugged in.
+      final at = c.chosen == null ? -1 : found.indexOf(c.chosen!);
+      if (at >= 0) c.device = found[at];
       // CAN1 defaults to the first interface, CAN2 to the second if any.
       c.device ??= i < found.length ? found[i] : null;
+      _dropFdIfUnsupported(c);
     }
     _changed();
   }
 
   void setDevice(int ch, CanDevice? d) {
-    channels[ch].device = d;
-    if (d == null || !backendById(d.backend).supportsFd) channels[ch].dataBitrate = null;
+    final c = channels[ch];
+    c.device = c.chosen = d;
+    _dropFdIfUnsupported(c);
+    _save();
     _changed();
+  }
+
+  void _dropFdIfUnsupported(Channel c) {
+    final d = c.device;
+    if (d == null || !backendById(d.backend).supportsFd) c.dataBitrate = null;
   }
 
   void setBitrate(int ch, int b) {
     channels[ch].bitrate = b;
+    _save();
     _changed();
   }
 
   void setDataBitrate(int ch, int? b) {
     channels[ch].dataBitrate = b;
+    _save();
     _changed();
   }
 
@@ -119,6 +193,7 @@ class Session extends ChangeNotifier {
   bool get allPorts => !(backendById('slcan') as SlcanBackend).probe;
   set allPorts(bool v) {
     (backendById('slcan') as SlcanBackend).probe = !v;
+    _save();
     refreshDevices();
   }
 
@@ -155,6 +230,12 @@ class Session extends ChangeNotifier {
       model.addStatus('CAN${ch + 1}: connected to ${d.label} at ${c.bitrate} bit/s'
           '${fd == null ? '' : ', CAN FD data phase $fd bit/s'}');
       c.bus = b;
+      // A default that worked is as good as a choice; the virtual bus is only
+      // the stand-in when nothing is plugged in.
+      if (d.backend != 'virtual') {
+        c.chosen = d;
+        _save();
+      }
     } catch (e) {
       model.addStatus('CAN${ch + 1}: $e');
       _problem('$e');
@@ -261,13 +342,23 @@ class Session extends ChangeNotifier {
   }
 
   /// Throws when [bytes] is not a readable DBC; a loaded one then stays.
-  void loadDbc(int ch, String name, List<int> bytes) {
+  /// [file] is the path to load it from next time.
+  void loadDbc(int ch, String name, List<int> bytes, {String? file}) {
     // DBCs from older tools are latin-1; allowMalformed keeps those readable.
     final db = parseDbc(utf8.decode(bytes, allowMalformed: true));
     model.loadDbc(ch, db, name);
     model.addStatus('CAN${ch + 1}: loaded $name: '
         '${db.messageCount} messages, ${db.signalCount} signals');
+    channels[ch].dbcFile = file;
     _reveal(ch);
+    if (!_restoring) _save();
+    _changed();
+  }
+
+  void unloadDbc(int ch) {
+    model.clearDbc(ch);
+    channels[ch].dbcFile = null;
+    _save();
     _changed();
   }
 }
