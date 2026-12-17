@@ -14,6 +14,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+# Pinned: a new stable can fail the analysis without a change here (3.50
+# deprecates package:flutter/material.dart). Raise it together with the fix.
+env:
+  FLUTTER_VERSION: 3.47.7
+
 jobs:
   test:
     strategy:
@@ -26,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
-        with: { channel: stable, cache: true }
+        with: { channel: stable, flutter-version: "${{ env.FLUTTER_VERSION }}", cache: true }
       - run: flutter pub get && flutter analyze
       # Linux and macOS run everything, SLCAN over a real pseudo-terminal included.
       - if: runner.os != 'Windows'
@@ -36,7 +41,7 @@ jobs:
       - if: runner.os == 'Windows'
         run: >
           flutter test test/log_test.dart test/fd_test.dart test/transmit_test.dart test/trace_test.dart
-          test/dbc_test.dart test/app_test.dart test/small_window_test.dart
+          test/dbc_test.dart test/session_test.dart test/app_test.dart test/small_window_test.dart
 
   # Every push to main releases. The version is the pubspec one while it has no
   # release yet (so a manual 1.1.0 is honoured), then the next patch. It is
@@ -96,12 +101,12 @@ jobs:
       - uses: actions/checkout@v4
       - if: matrix.arch != 'arm64'
         uses: subosito/flutter-action@v2
-        with: { channel: stable, cache: true }
+        with: { channel: stable, flutter-version: "${{ env.FLUTTER_VERSION }}", cache: true }
       # flutter-action installs x64 SDK archives only; on Arm hosts take the
       # SDK from git, which fetches the matching native engine on first run.
       - if: matrix.arch == 'arm64'
         run: |
-          git clone --depth 1 -b stable https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          git clone --depth 1 -b "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
       - run: flutter --version
       # Build this commit, but stamped with the version being released: the app
