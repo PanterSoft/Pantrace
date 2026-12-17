@@ -72,7 +72,7 @@ void main() {
 
     await tester.tap(find.text('Disconnect'));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('Connect'), findsNWidgets(2));
+    expect(find.text('Connect'), findsOneWidget);
   });
 
   testWidgets('traces two buses side by side, keyed per channel', (tester) async {
@@ -80,6 +80,8 @@ void main() {
     await tester.pumpWidget(const PantraceApp());
     await tester.pumpAndSettle();
 
+    await tester.tap(find.text('Add CAN2'));
+    await tester.pumpAndSettle();
     for (final i in [0, 1]) {
       await tester.tap(find.byType(DropdownButtonFormField<CanDevice>).at(i));
       await tester.pumpAndSettle();

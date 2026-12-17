@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -8,12 +7,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'src/backends/slcan.dart';
 import 'src/can.dart';
 import 'src/dbc.dart';
 import 'src/log/log.dart';
 import 'src/registry.dart';
-import 'src/share.dart';
+import 'src/session.dart';
 import 'src/signals.dart';
 import 'src/trace.dart';
 import 'src/transmit.dart';
@@ -22,6 +20,7 @@ import 'src/update.dart';
 part 'ui/graphics.dart';
 part 'ui/logging.dart';
 part 'ui/send.dart';
+part 'ui/toolbar.dart';
 
 void main() => runApp(const PantraceApp()); // coverage:ignore-line
 
@@ -88,26 +87,10 @@ class TracerPage extends StatefulWidget {
   State<TracerPage> createState() => _TracerPageState();
 }
 
-/// Everything that exists once per traced bus.
-class _Channel {
-  CanBus? bus;
-  CanShare? share;
-  CanDevice? device;
-  int bitrate = 500000;
-
-  /// CAN FD data-phase bitrate; null runs the channel as classic CAN.
-  int? dataBitrate;
-  bool connecting = false;
-  bool get connected => bus != null;
-}
-
 class _TracerPageState extends State<TracerPage> {
-  final model = TraceModel();
-  final channels = List.generate(TraceModel.channels, (_) => _Channel());
-  List<CanDevice> devices = [];
-  bool scanning = false;
+  late final session = Session(onProblem: _toast);
+  TraceModel get model => session.model;
   final expanded = <int>{};
-  late final tx = TxScheduler(sendFrame);
 
   /// Seconds of history the graphics view shows; null shows everything.
   double? plotWindow = 10;
@@ -122,12 +105,13 @@ class _TracerPageState extends State<TracerPage> {
       _toast('The graphics view plots up to ${SignalPlot.maxSeries} signals');
     }
   }
-  LogReplay? replay;
 
   @override
   void initState() {
     super.initState();
-    _refreshDevices();
+    session.restore();
+    session.addListener(() => setState(() {}));
+    session.refreshDevices();
     _checkUpdate();
   }
 
@@ -184,120 +168,18 @@ class _TracerPageState extends State<TracerPage> {
   void _snack(String msg) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
 
-  bool get anyConnected => channels.any((c) => c.connected);
-
   @override
   void dispose() {
-    tx.dispose();
-    replay?.dispose();
-    // Unawaited: finishing the log only patches its header and closes it.
-    model.stopRecording();
-    for (final c in channels) {
-      c.share?.stop();
-      c.bus?.close();
-    }
-    model.dispose();
+    session.dispose();
     super.dispose();
-  }
-
-  /// Transmits [template] on channel [ch] as a fresh, now-stamped Tx frame.
-  /// The one path every sender (dialog, cyclic list, replay) goes through.
-  Future<void> sendFrame(int ch, CanFrame template) async {
-    final c = channels[ch];
-    final bus = c.bus;
-    if (bus == null) throw CanBusException('CAN${ch + 1} is not connected');
-    checkSendable(template, fdMode: c.dataBitrate != null);
-    final frame = CanFrame(
-        id: template.id,
-        // FD payloads only come in some lengths; pad like the controller would.
-        data: template.fd && fdPaddedLength(template.data.length) != template.data.length
-            ? (Uint8List(fdPaddedLength(template.data.length))..setAll(0, template.data))
-            : template.data,
-        extended: template.extended,
-        rtr: template.rtr,
-        fd: template.fd,
-        brs: template.fd && template.brs,
-        direction: FrameDirection.tx);
-    await bus.send(frame);
-    // Drivers that do not echo transmissions still need the frame traced.
-    if (c.device?.backend != 'virtual') {
-      model.add(frame.withChannel(ch));
-      c.share?.relay(frame);
-    }
-  }
-
-  Future<void> _refreshDevices() async {
-    setState(() => scanning = true);
-    final found = await discoverAll();
-    if (!mounted) return;
-    final hw = found.where((d) => d.backend != 'virtual').length;
-    model.addStatus(hw == 0
-        ? 'scan: no CAN interfaces found (virtual bus only)'
-        : 'scan: $hw CAN interface${hw == 1 ? '' : 's'} found');
-    setState(() {
-      scanning = false;
-      devices = found;
-      for (final (i, c) in channels.indexed) {
-        if (c.device != null && !found.contains(c.device)) c.device = null;
-        // CAN1 defaults to the first interface, CAN2 to the second if any.
-        c.device ??= i < found.length ? found[i] : null;
-      }
-    });
-  }
-
-  Future<void> _connect(int ch) async {
-    final c = channels[ch];
-    final d = c.device;
-    if (d == null) return;
-    // One physical interface cannot be two buses; the virtual one can.
-    if (d.backend != 'virtual' &&
-        channels.any((o) => o != c && o.connected && o.device == d)) {
-      _toast('${d.label} is already in use by another channel');
-      return;
-    }
-    setState(() => c.connecting = true);
-    try {
-      final b = backendById(d.backend).create();
-      b.frames.listen((f) => model.add(f.withChannel(ch)));
-      b.status.listen((s) {
-        model.addStatus('CAN${ch + 1}: $s');
-        // The backend closes itself when the device goes away.
-        if (!b.isOpen && c.bus == b && mounted) setState(() => c.bus = null);
-      });
-      final fd = backendById(d.backend).supportsFd ? c.dataBitrate : null;
-      await b.open(d.address, c.bitrate, dataBitrate: fd);
-      model.bitrates[ch] = c.bitrate;
-      model.dataBitrates[ch] = fd;
-      model.addStatus('CAN${ch + 1}: connected to ${d.label} at ${c.bitrate} bit/s'
-          '${fd == null ? '' : ', CAN FD data phase $fd bit/s'}');
-      setState(() => c.bus = b);
-    } catch (e) {
-      model.addStatus('CAN${ch + 1}: $e');
-      if (mounted) _toast('$e');
-    } finally {
-      if (mounted) setState(() => c.connecting = false);
-    }
-  }
-
-  Future<void> _disconnect(int ch) async {
-    final c = channels[ch];
-    tx.stopAll(channel: ch);
-    await _setShared(ch, false);
-    await c.bus?.close();
-    model.addStatus('CAN${ch + 1}: disconnected');
-    setState(() => c.bus = null);
   }
 
   Future<void> _loadDbc(int ch) async {
     final file = await FilePicker.pickFile(dialogTitle: 'Open DBC database');
     if (file == null) return;
     try {
-      // DBCs from older tools are latin-1; allowMalformed keeps those readable.
-      final text = utf8.decode(await file.readAsBytes(), allowMalformed: true);
-      final db = parseDbc(text);
-      model.loadDbc(ch, db, file.name);
-      model.addStatus('CAN${ch + 1}: loaded ${file.name}: '
-          '${db.messageCount} messages, ${db.signalCount} signals');
+      session.loadDbc(ch, file.name, await file.readAsBytes(),
+          file: file.uri.isScheme('file') ? file.uri.toFilePath() : null);
     } catch (e) {
       _toast('$e');
     }
@@ -374,14 +256,7 @@ class _TracerPageState extends State<TracerPage> {
     final picked = await _pickLog('Open log file');
     if (picked == null) return;
     final (name, log) = picked;
-    final dropped = model.addOffline(log.frames);
-    final notes = [
-      if (log.skipped > 0) '${log.skipped} unsupported records skipped',
-      if (dropped > 0) '$dropped frames on channels beyond CAN${TraceModel.channels}',
-    ];
-    model.addStatus('loaded ${log.frames.length - dropped} frames from $name'
-        '${notes.isEmpty ? '' : ' (${notes.join(', ')})'}');
-    _toast('Loaded ${log.frames.length - dropped} frames from $name');
+    _toast('Loaded ${session.openLog(name, log)} frames from $name');
   }
 
   /// CANoe's replay block: a recorded log played back onto the buses.
@@ -393,23 +268,10 @@ class _TracerPageState extends State<TracerPage> {
         context: context,
         builder: (_) => _ReplayDialog(state: this, name: name, log: log));
     if (r == null || !mounted) return;
-    replay?.dispose();
-    r.addListener(() {
-      if (mounted) setState(() {});
-    });
-    setState(() => replay = r);
-    model.addStatus('replaying $name: ${r.frames.length} frames at ${r.speed}x'
-        '${r.loop ? ', looped' : ''}');
-    r.start();
+    session.startReplay(r);
   }
 
-  void _stopReplay() {
-    replay?.stop();
-    setState(() {});
-  }
-
-  // The toolbar and tables live in separate widgets; these are the only
-  // pieces of page state they mutate.
+  // View state the tables mutate; everything about the buses is in [session].
   void toggleExpanded(int key) =>
       setState(() => expanded.contains(key) ? expanded.remove(key) : expanded.add(key));
   void expandAll(bool expand) => setState(() {
@@ -420,38 +282,6 @@ class _TracerPageState extends State<TracerPage> {
               .map((r) => r.key));
         }
       });
-  Future<void> _setShared(int ch, bool on) async {
-    final c = channels[ch];
-    await c.share?.stop();
-    c.share = null;
-    final b = c.bus;
-    if (on && b != null) {
-      final s = CanShare(b,
-          onClientSent: (f) => model.add(f.withChannel(ch)),
-          busEchoes: c.device?.backend == 'virtual');
-      try {
-        final endpoints = await s.start();
-        c.share = s;
-        model.addStatus(
-            'CAN${ch + 1}: sharing bus as SLCAN on ${endpoints.join(' and ')}');
-      } catch (e) {
-        _toast('Could not share the bus: $e');
-      }
-    }
-    if (mounted) setState(() {});
-  }
-
-  void setDevice(int ch, CanDevice? d) => setState(() {
-        channels[ch].device = d;
-        if (d == null || !backendById(d.backend).supportsFd) channels[ch].dataBitrate = null;
-      });
-  void setDataBitrate(int ch, int? b) => setState(() => channels[ch].dataBitrate = b);
-  void setBitrate(int ch, int b) => setState(() => channels[ch].bitrate = b);
-  void setProbeSerial(bool v) {
-    (backendById('slcan') as SlcanBackend).probe = v;
-    _refreshDevices();
-  }
-
   void _toast(String msg) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -489,13 +319,13 @@ class _TracerPageState extends State<TracerPage> {
             onSelected: () => _loadDbc(0),
           ),
           PlatformMenuItem(label: 'Close DBC for CAN1',
-              onSelected: () => model.clearDbc(0)),
+              onSelected: () => session.unloadDbc(0)),
           PlatformMenuItem(
             label: 'Open DBC for CAN2…',
             onSelected: () => _loadDbc(1),
           ),
           PlatformMenuItem(label: 'Close DBC for CAN2',
-              onSelected: () => model.clearDbc(1)),
+              onSelected: () => session.unloadDbc(1)),
           PlatformMenuItemGroup(members: [
             PlatformMenuItem(
               label: 'Open Log File…',
@@ -597,243 +427,6 @@ class _TracerPageState extends State<TracerPage> {
 }
 
 // ---------------------------------------------------------------------------
-
-class _Toolbar extends StatelessWidget {
-  final _TracerPageState state;
-  const _Toolbar({required this.state});
-
-  /// Interface, bitrate, connect and share for one bus. Flat children rather
-  /// than a nested Row so the outer Wrap can break between them on a narrow
-  /// window.
-  List<Widget> _channel(int ch, double Function(double) cap) {
-    final c = state.channels[ch];
-    final connected = c.connected;
-    final dev = c.device;
-    final fdCapable = dev != null && backendById(dev.backend).supportsFd;
-    return [
-      Text('CAN${ch + 1}',
-          style: TextStyle(
-              fontWeight: FontWeight.bold,
-              color: connected ? const Color(0xFF3DDC84) : Colors.grey)),
-      SizedBox(
-        width: cap(260),
-        child: DropdownButtonFormField<CanDevice>(
-          key: ValueKey('device$ch'),
-          initialValue: c.device,
-          isExpanded: true,
-          decoration: const InputDecoration(
-              labelText: 'Interface', border: OutlineInputBorder(), isDense: true),
-          items: state.devices
-              .map((d) => DropdownMenuItem(
-                  value: d,
-                  child: Text(d.label, overflow: TextOverflow.ellipsis)))
-              .toList(),
-          onChanged: connected ? null : (d) => state.setDevice(ch, d),
-        ),
-      ),
-      SizedBox(
-        width: cap(130),
-        child: DropdownButtonFormField<int>(
-          key: ValueKey('bitrate$ch'),
-          initialValue: c.bitrate,
-          isExpanded: true,
-          decoration: const InputDecoration(
-              labelText: 'Bitrate', border: OutlineInputBorder(), isDense: true),
-          items: kStandardBitrates
-              .map((b) => DropdownMenuItem(
-                  value: b,
-                  child: Text('${b ~/ 1000} kbit/s', overflow: TextOverflow.ellipsis)))
-              .toList(),
-          onChanged: connected ? null : (b) => state.setBitrate(ch, b!),
-        ),
-      ),
-      SizedBox(
-        width: cap(110),
-        // Rebuilt when the device's FD support changes, so the field never
-        // holds a value its item list no longer has.
-        child: KeyedSubtree(
-          key: ValueKey(fdCapable),
-          child: DropdownButtonFormField<int?>(
-          key: ValueKey('mode$ch'),
-          initialValue: c.dataBitrate,
-          isExpanded: true,
-          decoration: const InputDecoration(
-              labelText: 'Mode', border: OutlineInputBorder(), isDense: true),
-          items: [
-            const DropdownMenuItem(value: null, child: Text('CAN')),
-            if (fdCapable)
-              for (final b in kFdDataBitrates)
-                DropdownMenuItem(
-                    value: b,
-                    child: Text('FD ${b ~/ 1000000}M', overflow: TextOverflow.ellipsis)),
-          ],
-          onChanged: connected || !fdCapable ? null : (b) => state.setDataBitrate(ch, b),
-        ),
-        ),
-      ),
-      // Fixed width: 'Disconnect' is wider than 'Connect', and letting the
-      // button resize re-wraps the whole toolbar on every connect.
-      SizedBox(
-        width: 150,
-        child: FilledButton.icon(
-          onPressed: c.connecting || (!connected && c.device == null)
-              ? null
-              : connected
-                  ? () => state._disconnect(ch)
-                  : () => state._connect(ch),
-          icon: Icon(connected ? Icons.stop : Icons.play_arrow),
-          label: Text(connected ? 'Disconnect' : 'Connect'),
-        ),
-      ),
-      FilterChip(
-        tooltip: 'Let other tools use this bus as an SLCAN device '
-            '(TCP on localhost, plus a virtual serial port on macOS/Linux)',
-        label: const Text('Share'),
-        selected: c.share != null,
-        onSelected: connected ? (v) => state._setShared(ch, v) : null,
-      ),
-      OutlinedButton.icon(
-        onPressed: () => state._loadDbc(ch),
-        icon: const Icon(Icons.description),
-        label: const Text('Load DBC'),
-      ),
-      IconButton(
-        tooltip: state.model.dbcs[ch] == null
-            ? 'No DBC loaded'
-            : 'Unload ${state.model.dbcPaths[ch]}',
-        onPressed: state.model.dbcs[ch] == null ? null : () => state.model.clearDbc(ch),
-        icon: const Icon(Icons.close),
-      ),
-    ];
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final connected = state.anyConnected;
-    return LayoutBuilder(builder: (context, c) {
-    // Fields keep their preferred width until the window is narrower than they are.
-    double cap(double want) => math.min(want, c.maxWidth - 24);
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          const Text('Pantrace',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-          const SizedBox(width: 8),
-          for (var ch = 0; ch < state.channels.length; ch++) ..._channel(ch, cap),
-          IconButton(
-            tooltip: 'Rescan for devices',
-            onPressed: connected || state.scanning ? null : state._refreshDevices,
-            icon: state.scanning
-                ? const SizedBox(
-                    width: 24, height: 24,
-                    child: Padding(
-                        padding: EdgeInsets.all(3),
-                        child: CircularProgressIndicator(strokeWidth: 2)))
-                : const Icon(Icons.refresh),
-          ),
-          FilterChip(
-            tooltip: 'List every serial port instead of only detected CAN adapters',
-            label: const Text('All ports'),
-            selected: !(backendById('slcan') as SlcanBackend).probe,
-            onSelected: connected ? null : (v) => state.setProbeSerial(!v),
-          ),
-          const SizedBox(width: 12),
-          SegmentedButton<TraceView>(
-            segments: const [
-              ButtonSegment(
-                  value: TraceView.grouped,
-                  icon: Icon(Icons.view_list),
-                  label: Text('Grouped')),
-              ButtonSegment(
-                  value: TraceView.live,
-                  icon: Icon(Icons.stream),
-                  label: Text('Live')),
-              ButtonSegment(
-                  value: TraceView.graphics,
-                  icon: Icon(Icons.show_chart),
-                  label: Text('Graphics')),
-            ],
-            selected: {state.model.view},
-            onSelectionChanged: (s) => state.model.setView(s.first),
-          ),
-          IconButton.filledTonal(
-            tooltip: state.model.paused ? 'Resume' : 'Pause',
-            onPressed: () => state.model.setPaused(!state.model.paused),
-            icon: Icon(state.model.paused ? Icons.play_arrow : Icons.pause),
-          ),
-          IconButton.filledTonal(
-            tooltip: 'Clear trace',
-            onPressed: state.model.clear,
-            icon: const Icon(Icons.delete_sweep),
-          ),
-          const SizedBox(width: 12),
-          _RecordButton(state: state),
-          _LogMenu(state: state),
-          OutlinedButton.icon(
-            onPressed: connected
-                ? () => showDialog(
-                    context: context,
-                    builder: (_) => _SendDialog(state: state))
-                : null,
-            icon: const Icon(Icons.send),
-            label: const Text('Send'),
-          ),
-          IconButton(
-            tooltip: 'Cyclic transmit list',
-            onPressed: () => showDialog(
-                context: context, builder: (_) => _TxListDialog(state: state)),
-            icon: Badge(
-              isLabelVisible: state.tx.running > 0,
-              label: Text('${state.tx.running}'),
-              child: const Icon(Icons.repeat),
-            ),
-          ),
-          SizedBox(
-            width: cap(180),
-            child: TextField(
-              decoration: const InputDecoration(
-                labelText: 'ID filter (hex)',
-                hintText: '100, 200-2FF',
-                border: OutlineInputBorder(),
-                isDense: true,
-              ),
-              onChanged: state.model.setFilter,
-            ),
-          ),
-          if (!_nativeMenus)
-            PopupMenuButton<void Function()>(
-              tooltip: 'More',
-              icon: const Icon(Icons.more_vert),
-              onSelected: (action) => action(),
-              itemBuilder: (_) => [
-                PopupMenuItem(
-                  value: () => state._checkUpdate(manual: true),
-                  child: const ListTile(
-                      dense: true,
-                      leading: Icon(Icons.system_update),
-                      title: Text('Check for updates')),
-                ),
-                PopupMenuItem(
-                  value: openReleasePage,
-                  child: const ListTile(
-                      dense: true,
-                      leading: Icon(Icons.info_outline),
-                      title: Text('Releases')),
-                ),
-              ],
-            ),
-          Text('v$appVersion',
-              style: const TextStyle(fontSize: 11, color: Color(0xFF9E9E9E))),
-        ],
-      ),
-    );
-    });
-  }
-}
 
 // ---------------------------------------------------------------------------
 
@@ -1312,7 +905,7 @@ class _StatusBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final model = state.model;
     final rec = model.recorder;
-    final replay = state.replay;
+    final replay = state.session.replay;
     final last = model.statusLog.isEmpty ? '' : model.statusLog.last;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -1344,13 +937,13 @@ class _StatusBar extends StatelessWidget {
                       tooltip: 'Stop replay',
                       visualDensity: VisualDensity.compact,
                       iconSize: 16,
-                      onPressed: state._stopReplay,
+                      onPressed: state.session.stopReplay,
                       icon: const Icon(Icons.stop),
                     ),
                 ],
                 _stat('Frames', '${model.totalFrames}'),
                 _stat('Rate', '${model.framesPerSecond.round()} /s'),
-                for (var ch = 0; ch < TraceModel.channels; ch++)
+                for (var ch = 0; ch < state.session.visibleChannels; ch++)
                   _stat('Load ${ch + 1}',
                       '${model.busLoadPercent[ch].toStringAsFixed(1)} %'),
                 _stat('IDs', '${model.groupedRows.length}'),

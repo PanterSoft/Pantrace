@@ -20,14 +20,14 @@ class _SendDialog extends StatefulWidget {
 
 class _SendDialogState extends State<_SendDialog> {
   late int channel =
-      widget.state.channels.indexWhere((c) => c.connected).clamp(0, 99);
+      widget.state.session.channels.indexWhere((c) => c.connected).clamp(0, 99);
   final idCtrl = TextEditingController(text: '123');
   final dataCtrl = TextEditingController(text: '00 11 22 33');
   final cycleCtrl = TextEditingController();
   bool extended = false;
   bool rtr = false;
   // FD defaults on when the channel runs FD; BRS is what FD buses use.
-  late bool fd = widget.state.channels[channel].dataBitrate != null;
+  late bool fd = widget.state.session.channels[channel].dataBitrate != null;
   bool brs = true;
   String? error;
   DbcMessage? message;
@@ -126,15 +126,15 @@ class _SendDialogState extends State<_SendDialog> {
     final frame = CanFrame(
         id: id, data: data, extended: extended, rtr: rtr,
         fd: fd, brs: fd && brs, direction: FrameDirection.tx);
-    if (fd && widget.state.channels[channel].dataBitrate == null) {
+    if (fd && widget.state.session.channels[channel].dataBitrate == null) {
       return setState(() => error =
           'CAN${channel + 1} runs classic CAN — reconnect it with an FD mode to send CAN FD');
     }
     try {
       if (cycle > 0) {
-        widget.state.tx.add(channel, frame, Duration(milliseconds: cycle));
+        widget.state.session.tx.add(channel, frame, Duration(milliseconds: cycle));
       } else {
-        await widget.state.sendFrame(channel, frame);
+        await widget.state.session.sendFrame(channel, frame);
       }
       if (mounted) Navigator.pop(context);
     } catch (e) {
@@ -155,15 +155,17 @@ class _SendDialogState extends State<_SendDialog> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              SegmentedButton<int>(
-                segments: [
-                  for (final (i, c) in widget.state.channels.indexed)
-                    ButtonSegment(
-                        value: i, enabled: c.connected, label: Text('CAN${i + 1}')),
-                ],
-                selected: {channel},
-                onSelectionChanged: (s) => setState(() => channel = s.first),
-              ),
+              if (widget.state.session.visibleChannels > 1)
+                SegmentedButton<int>(
+                  segments: [
+                    for (final (i, c) in widget.state.session.channels.indexed
+                        .take(widget.state.session.visibleChannels))
+                      ButtonSegment(
+                          value: i, enabled: c.connected, label: Text('CAN${i + 1}')),
+                  ],
+                  selected: {channel},
+                  onSelectionChanged: (s) => setState(() => channel = s.first),
+                ),
               if (messages.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 DropdownButtonFormField<DbcMessage?>(
@@ -300,7 +302,7 @@ class _TxListDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tx = state.tx;
+    final tx = state.session.tx;
     // The model ticks at 20 Hz, which keeps the sent counters moving.
     return ListenableBuilder(
       listenable: Listenable.merge([tx, state.model]),

@@ -55,7 +55,7 @@ class _LogMenu extends StatelessWidget {
         ),
         MenuItemButton(
           leadingIcon: const Icon(Icons.replay, size: 18),
-          onPressed: state.anyConnected ? state._replayLog : null,
+          onPressed: state.session.anyConnected ? state._replayLog : null,
           child: const Text('Replay log file…'),
         ),
         const Divider(height: 1),
@@ -95,7 +95,7 @@ class _ReplayDialogState extends State<_ReplayDialog> {
   /// Log channel -> app channel, null = not replayed.
   late final Map<int, int?> route = {
     for (final ch in widget.log.frames.where((f) => !f.isError).map((f) => f.channel).toSet().toList()..sort())
-      ch: ch < TraceModel.channels && widget.state.channels[ch].connected ? ch : null,
+      ch: ch < TraceModel.channels && widget.state.session.channels[ch].connected ? ch : null,
   };
   double speed = 1;
   bool loop = false;
@@ -112,13 +112,13 @@ class _ReplayDialogState extends State<_ReplayDialog> {
     ];
     Navigator.pop(
         context,
-        LogReplay(frames, widget.state.sendFrame,
+        LogReplay(frames, widget.state.session.sendFrame,
             name: widget.name, speed: speed, loop: loop));
   }
 
   @override
   Widget build(BuildContext context) {
-    final channels = widget.state.channels;
+    final channels = widget.state.session.channels;
     return AlertDialog(
       title: Text('Replay ${widget.name}'),
       content: SizedBox(

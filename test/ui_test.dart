@@ -200,6 +200,19 @@ Future<void> pick(WidgetTester tester, String dropdownKey, String item) async {
   await tester.pumpAndSettle();
 }
 
+/// Opens channel [ch]'s Advanced menu and taps [item] in it.
+Future<void> advanced(WidgetTester tester, int ch, String item) async {
+  await tester.tap(find.byKey(ValueKey('advanced$ch')));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(item));
+  await tester.pumpAndSettle();
+}
+
+Future<void> addCan2(WidgetTester tester) async {
+  await tester.tap(find.text('Add CAN2'));
+  await tester.pumpAndSettle();
+}
+
 /// The overflow menu's update check, start to finish. Everything the check
 /// touches — the closing menu, the HTTP round trip, the snack bar — has to
 /// run in the real zone, or the request never completes.
@@ -274,6 +287,7 @@ void main() {
     final bus = fake.buses.single;
 
     // The same physical interface cannot be traced twice.
+    await addCan2(tester);
     await pick(tester, 'device1', 'Fake adapter A');
     await tester.tap(find.text('Connect'));
     await tester.pumpAndSettle();
@@ -320,7 +334,7 @@ void main() {
     await tester.tap(find.text('Connect').first);
     await tester.pumpAndSettle();
     expect(find.textContaining('device unplugged'), findsWidgets); // toast and status bar
-    expect(find.text('Connect'), findsNWidgets(2));
+    expect(find.text('Connect'), findsOneWidget);
     expect(state.model.statusLog.last, contains('CAN1: CanBusException: device unplugged'));
   });
 
@@ -330,14 +344,24 @@ void main() {
     await tester.pumpAndSettle();
     final bus = fake.buses.single;
 
+    // Under real async, so no pumpAndSettle: the menu opens within a frame.
+    Future<void> share() async {
+      await tester.tap(find.byKey(const ValueKey('advanced0')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Share with other tools'));
+      await tester.pump(); // the menu closes before the next tap
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
     // Sockets and the pty are real I/O: run them for real.
     await tester.runAsync(() async {
-      await tester.tap(find.text('Share').first);
+      await share();
       await tester.pump();
       await Future<void>.delayed(const Duration(milliseconds: 200));
       await tester.pump();
       expect(state.model.statusLog.last, contains('sharing bus as SLCAN on socket://'));
-      expect(state.channels[0].share, isNotNull);
+      expect(state.session.channels[0].share, isNotNull);
 
       // A frame sent from the UI is relayed to share clients too.
       await tester.tap(find.text('Send'));
@@ -359,13 +383,13 @@ void main() {
       expect(bus.sent.last.id, 0x456);
       socket.destroy();
 
-      await tester.tap(find.text('Share').first);
+      await share();
       await Future<void>.delayed(const Duration(milliseconds: 100));
       await tester.pump();
-      expect(state.channels[0].share, isNull);
+      expect(state.session.channels[0].share, isNull);
 
       bus.breakFrames = true;
-      await tester.tap(find.text('Share').first);
+      await share();
       await Future<void>.delayed(const Duration(milliseconds: 100));
       await tester.pump();
       expect(find.textContaining('Could not share the bus'), findsOneWidget);
@@ -375,7 +399,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
       await tester.pump();
     });
-    expect(find.text('Connect'), findsNWidgets(2));
+    expect(find.text('Connect'), findsOneWidget);
   });
 
   testWidgets('DBC and CSV go through the file dialogs', (tester) async {
@@ -400,8 +424,7 @@ void main() {
     expect(find.textContaining('DBC parse error'), findsOneWidget);
     expect(model.dbcPaths[0], 'demo.dbc'); // the good one stays loaded
 
-    await tester.tap(find.byTooltip('Unload demo.dbc'));
-    await tester.pumpAndSettle();
+    await advanced(tester, 0, 'Unload demo.dbc');
     expect(model.dbcs[0], isNull);
 
     await tester.pump(const Duration(seconds: 5)); // let queued toasts expire
@@ -422,14 +445,12 @@ void main() {
     final TraceModel model = state.model;
 
     await pick(tester, 'bitrate0', '250 kbit/s');
-    expect(state.channels[0].bitrate, 250000);
+    expect(state.session.channels[0].bitrate, 250000);
 
     final slcan = backendById('slcan') as SlcanBackend;
-    await tester.tap(find.text('All ports'));
-    await tester.pumpAndSettle();
+    await advanced(tester, 0, 'List all serial ports');
     expect(slcan.probe, isFalse);
-    await tester.tap(find.text('All ports'));
-    await tester.pumpAndSettle();
+    await advanced(tester, 0, 'List all serial ports');
     expect(slcan.probe, isTrue);
 
     await tester.tap(find.byTooltip('Pause'));
@@ -462,6 +483,33 @@ void main() {
     expect(find.textContaining('No frames yet'), findsOneWidget);
   });
 
+  testWidgets('CAN2 appears on request or when something needs it', (tester) async {
+    final state = await pumpApp(tester);
+    expect(find.text('CAN2'), findsNothing);
+    expect(find.text('Load 2 '), findsNothing);
+
+    await addCan2(tester);
+    expect(find.text('CAN2'), findsOneWidget);
+    expect(find.text('Load 2 '), findsOneWidget);
+    // A connected bus cannot be hidden: it would keep running unseen.
+    await tester.tap(find.text('Connect').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Disconnect CAN2 to hide it'));
+    await tester.pumpAndSettle();
+    expect(find.text('CAN2'), findsOneWidget);
+    await tester.tap(find.text('Disconnect'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Hide CAN2'));
+    await tester.pumpAndSettle();
+    expect(find.text('CAN2'), findsNothing);
+
+    // A log with frames of both buses brings it back, to load its DBC.
+    state.session.openLog('two.log',
+        decodeLog(LogFormat.candump, utf8.encode('(1.0) can0 100#01\n(1.1) can1 100#02\n')));
+    await tester.pumpAndSettle();
+    expect(find.text('CAN2'), findsOneWidget);
+  });
+
   testWidgets('error frames stand out in the live view', (tester) async {
     final state = await pumpApp(tester);
     final TraceModel model = state.model;
@@ -475,6 +523,7 @@ void main() {
 
   testWidgets('send dialog validates the frame before it goes out', (tester) async {
     await pumpApp(tester);
+    await addCan2(tester);
     await tester.tap(find.text('Connect').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Send'));
@@ -709,7 +758,7 @@ void main() {
       expect(find.text('4 frames, 0.000000 s'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
-      expect(state.replay, isNull);
+      expect(state.session.replay, isNull);
 
       picker.next = _MemFile('r.log', Uint8List.fromList(log.codeUnits));
       await menu(tester, 'Replay log file…');
@@ -728,10 +777,10 @@ void main() {
       await tester.tap(find.text('Start'));
       await tester.pump();
       await tester.pump();
-      expect(state.replay.running, isTrue);
+      expect(state.session.replay.running, isTrue);
       await tester.tap(find.byTooltip('Stop replay'));
       await tester.pumpAndSettle();
-      expect(state.replay.running, isFalse);
+      expect(state.session.replay.running, isFalse);
     });
   });
 
@@ -769,19 +818,19 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('Stop all'));
     await tester.pump();
-    expect(state.tx.running, 0);
+    expect(state.session.tx.running, 0);
     await tester.tap(inDialog(find.byTooltip('Remove')));
     await tester.pumpAndSettle();
-    expect(state.tx.jobs, isEmpty);
+    expect(state.session.tx.jobs, isEmpty);
     await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
 
     // Disconnecting stops what that channel was sending.
-    state.tx.add(0, frame(0x10, [1]), const Duration(milliseconds: 50));
+    state.session.tx.add(0, frame(0x10, [1]), const Duration(milliseconds: 50));
     await tester.tap(find.text('Disconnect'));
     await tester.pumpAndSettle();
-    expect(state.tx.running, 0);
-    state.tx.jobs.clear();
+    expect(state.session.tx.running, 0);
+    state.session.tx.jobs.clear();
   });
 
   testWidgets('send dialog composes a frame from DBC signal values', (tester) async {
@@ -828,7 +877,10 @@ void main() {
     final state = await pumpApp(tester);
     final TraceModel model = state.model;
 
-    await pick(tester, 'mode0', 'FD 2M');
+    await advanced(tester, 0, 'Mode: classic CAN');
+    await tester.tap(find.text('FD 2M'));
+    await tester.pumpAndSettle();
+    expect(find.text('Bitrate + FD 2M'), findsOneWidget); // visible without the menu
     await tester.tap(find.text('Connect').first);
     await tester.pumpAndSettle();
     final bus = fake.buses.single;
@@ -907,10 +959,10 @@ void main() {
     await tester.pumpAndSettle();
 
     // A cyclic FD frame on a classic channel stops with the reason.
-    state.tx.add(0, CanFrame(id: 1, fd: true, data: Uint8List(8)), const Duration(seconds: 1));
+    state.session.tx.add(0, CanFrame(id: 1, fd: true, data: Uint8List(8)), const Duration(seconds: 1));
     await tester.pump();
-    expect(state.tx.jobs.single.error, contains('not in CAN FD mode'));
-    state.tx.jobs.clear();
+    expect(state.session.tx.jobs.single.error, contains('not in CAN FD mode'));
+    state.session.tx.jobs.clear();
   });
 
   testWidgets('live view switches between absolute, relative and delta time', (tester) async {
