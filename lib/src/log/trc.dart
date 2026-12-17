@@ -12,13 +12,23 @@ import '../can.dart';
 import 'log.dart';
 
 /// TRC's STARTTIME: fractional days since 1899-12-30, local time (OLE date).
-final _ole = DateTime(1899, 12, 30);
+/// It counts wall-clock days, so the arithmetic runs on UTC values carrying the
+/// local clock reading; local DateTimes would be an hour off in summer time.
+final _ole = DateTime.utc(1899, 12, 30);
 
-double oleDate(DateTime t) =>
-    t.difference(_ole).inMicroseconds / Duration.microsecondsPerDay;
+double oleDate(DateTime t) {
+  final l = t.toLocal();
+  final wall = DateTime.utc(l.year, l.month, l.day, l.hour, l.minute, l.second,
+      l.millisecond, l.microsecond);
+  return wall.difference(_ole).inMicroseconds / Duration.microsecondsPerDay;
+}
 
-DateTime fromOleDate(double days) =>
-    _ole.add(Duration(microseconds: (days * Duration.microsecondsPerDay).round()));
+DateTime fromOleDate(double days) {
+  final w = _ole.add(
+      Duration(microseconds: (days * Duration.microsecondsPerDay).round()));
+  return DateTime(w.year, w.month, w.day, w.hour, w.minute, w.second,
+      w.millisecond, w.microsecond);
+}
 
 class TrcWriter extends LogWriter {
   var _n = 0;
