@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'backends/slcan.dart';
 import 'can.dart';
 import 'dbc.dart';
+import 'log/log.dart';
 import 'registry.dart';
 import 'share.dart';
 import 'trace.dart';
@@ -35,6 +36,10 @@ class Session extends ChangeNotifier {
 
   final model = TraceModel();
   final channels = List.generate(TraceModel.channels, (_) => Channel());
+
+  /// How many channels the UI offers. Most people trace one bus, so CAN2 only
+  /// shows up when asked for or when something needs it.
+  int visibleChannels = 1;
   List<CanDevice> devices = [];
   bool scanning = false;
   late final tx = TxScheduler(sendFrame);
@@ -66,6 +71,11 @@ class Session extends ChangeNotifier {
     }
     model.dispose();
     super.dispose();
+  }
+
+  void showChannels(int n) {
+    visibleChannels = n;
+    _changed();
   }
 
   // --- interfaces ------------------------------------------------------------
@@ -228,6 +238,28 @@ class Session extends ChangeNotifier {
 
   // --- databases -------------------------------------------------------------
 
+  /// CANoe's offline mode: a recorded log goes into the trace views. Returns
+  /// how many frames were loaded.
+  int openLog(String name, DecodedLog log) {
+    final dropped = model.addOffline(log.frames);
+    final notes = [
+      if (log.skipped > 0) '${log.skipped} unsupported records skipped',
+      if (dropped > 0) '$dropped frames on channels beyond CAN${TraceModel.channels}',
+    ];
+    final loaded = log.frames.length - dropped;
+    model.addStatus('loaded $loaded frames from $name'
+        '${notes.isEmpty ? '' : ' (${notes.join(', ')})'}');
+    for (final f in log.frames) {
+      if (f.channel < TraceModel.channels) _reveal(f.channel);
+    }
+    _changed();
+    return loaded;
+  }
+
+  void _reveal(int ch) {
+    if (ch >= visibleChannels) visibleChannels = ch + 1;
+  }
+
   /// Throws when [bytes] is not a readable DBC; a loaded one then stays.
   void loadDbc(int ch, String name, List<int> bytes) {
     // DBCs from older tools are latin-1; allowMalformed keeps those readable.
@@ -235,5 +267,7 @@ class Session extends ChangeNotifier {
     model.loadDbc(ch, db, name);
     model.addStatus('CAN${ch + 1}: loaded $name: '
         '${db.messageCount} messages, ${db.signalCount} signals');
+    _reveal(ch);
+    _changed();
   }
 }

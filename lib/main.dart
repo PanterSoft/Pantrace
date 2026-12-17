@@ -20,6 +20,7 @@ import 'src/update.dart';
 part 'ui/graphics.dart';
 part 'ui/logging.dart';
 part 'ui/send.dart';
+part 'ui/toolbar.dart';
 
 void main() => runApp(const PantraceApp()); // coverage:ignore-line
 
@@ -253,14 +254,7 @@ class _TracerPageState extends State<TracerPage> {
     final picked = await _pickLog('Open log file');
     if (picked == null) return;
     final (name, log) = picked;
-    final dropped = model.addOffline(log.frames);
-    final notes = [
-      if (log.skipped > 0) '${log.skipped} unsupported records skipped',
-      if (dropped > 0) '$dropped frames on channels beyond CAN${TraceModel.channels}',
-    ];
-    model.addStatus('loaded ${log.frames.length - dropped} frames from $name'
-        '${notes.isEmpty ? '' : ' (${notes.join(', ')})'}');
-    _toast('Loaded ${log.frames.length - dropped} frames from $name');
+    _toast('Loaded ${session.openLog(name, log)} frames from $name');
   }
 
   /// CANoe's replay block: a recorded log played back onto the buses.
@@ -431,243 +425,6 @@ class _TracerPageState extends State<TracerPage> {
 }
 
 // ---------------------------------------------------------------------------
-
-class _Toolbar extends StatelessWidget {
-  final _TracerPageState state;
-  const _Toolbar({required this.state});
-
-  /// Interface, bitrate, connect and share for one bus. Flat children rather
-  /// than a nested Row so the outer Wrap can break between them on a narrow
-  /// window.
-  List<Widget> _channel(int ch, double Function(double) cap) {
-    final c = state.session.channels[ch];
-    final connected = c.connected;
-    final dev = c.device;
-    final fdCapable = dev != null && backendById(dev.backend).supportsFd;
-    return [
-      Text('CAN${ch + 1}',
-          style: TextStyle(
-              fontWeight: FontWeight.bold,
-              color: connected ? const Color(0xFF3DDC84) : Colors.grey)),
-      SizedBox(
-        width: cap(260),
-        child: DropdownButtonFormField<CanDevice>(
-          key: ValueKey('device$ch'),
-          initialValue: c.device,
-          isExpanded: true,
-          decoration: const InputDecoration(
-              labelText: 'Interface', border: OutlineInputBorder(), isDense: true),
-          items: state.session.devices
-              .map((d) => DropdownMenuItem(
-                  value: d,
-                  child: Text(d.label, overflow: TextOverflow.ellipsis)))
-              .toList(),
-          onChanged: connected ? null : (d) => state.session.setDevice(ch, d),
-        ),
-      ),
-      SizedBox(
-        width: cap(130),
-        child: DropdownButtonFormField<int>(
-          key: ValueKey('bitrate$ch'),
-          initialValue: c.bitrate,
-          isExpanded: true,
-          decoration: const InputDecoration(
-              labelText: 'Bitrate', border: OutlineInputBorder(), isDense: true),
-          items: kStandardBitrates
-              .map((b) => DropdownMenuItem(
-                  value: b,
-                  child: Text('${b ~/ 1000} kbit/s', overflow: TextOverflow.ellipsis)))
-              .toList(),
-          onChanged: connected ? null : (b) => state.session.setBitrate(ch, b!),
-        ),
-      ),
-      SizedBox(
-        width: cap(110),
-        // Rebuilt when the device's FD support changes, so the field never
-        // holds a value its item list no longer has.
-        child: KeyedSubtree(
-          key: ValueKey(fdCapable),
-          child: DropdownButtonFormField<int?>(
-          key: ValueKey('mode$ch'),
-          initialValue: c.dataBitrate,
-          isExpanded: true,
-          decoration: const InputDecoration(
-              labelText: 'Mode', border: OutlineInputBorder(), isDense: true),
-          items: [
-            const DropdownMenuItem(value: null, child: Text('CAN')),
-            if (fdCapable)
-              for (final b in kFdDataBitrates)
-                DropdownMenuItem(
-                    value: b,
-                    child: Text('FD ${b ~/ 1000000}M', overflow: TextOverflow.ellipsis)),
-          ],
-          onChanged: connected || !fdCapable ? null : (b) => state.session.setDataBitrate(ch, b),
-        ),
-        ),
-      ),
-      // Fixed width: 'Disconnect' is wider than 'Connect', and letting the
-      // button resize re-wraps the whole toolbar on every connect.
-      SizedBox(
-        width: 150,
-        child: FilledButton.icon(
-          onPressed: c.connecting || (!connected && c.device == null)
-              ? null
-              : connected
-                  ? () => state.session.disconnect(ch)
-                  : () => state.session.connect(ch),
-          icon: Icon(connected ? Icons.stop : Icons.play_arrow),
-          label: Text(connected ? 'Disconnect' : 'Connect'),
-        ),
-      ),
-      FilterChip(
-        tooltip: 'Let other tools use this bus as an SLCAN device '
-            '(TCP on localhost, plus a virtual serial port on macOS/Linux)',
-        label: const Text('Share'),
-        selected: c.share != null,
-        onSelected: connected ? (v) => state.session.setShared(ch, v) : null,
-      ),
-      OutlinedButton.icon(
-        onPressed: () => state._loadDbc(ch),
-        icon: const Icon(Icons.description),
-        label: const Text('Load DBC'),
-      ),
-      IconButton(
-        tooltip: state.model.dbcs[ch] == null
-            ? 'No DBC loaded'
-            : 'Unload ${state.model.dbcPaths[ch]}',
-        onPressed: state.model.dbcs[ch] == null ? null : () => state.model.clearDbc(ch),
-        icon: const Icon(Icons.close),
-      ),
-    ];
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final connected = state.session.anyConnected;
-    return LayoutBuilder(builder: (context, c) {
-    // Fields keep their preferred width until the window is narrower than they are.
-    double cap(double want) => math.min(want, c.maxWidth - 24);
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          const Text('Pantrace',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-          const SizedBox(width: 8),
-          for (var ch = 0; ch < state.session.channels.length; ch++) ..._channel(ch, cap),
-          IconButton(
-            tooltip: 'Rescan for devices',
-            onPressed: connected || state.session.scanning ? null : state.session.refreshDevices,
-            icon: state.session.scanning
-                ? const SizedBox(
-                    width: 24, height: 24,
-                    child: Padding(
-                        padding: EdgeInsets.all(3),
-                        child: CircularProgressIndicator(strokeWidth: 2)))
-                : const Icon(Icons.refresh),
-          ),
-          FilterChip(
-            tooltip: 'List every serial port instead of only detected CAN adapters',
-            label: const Text('All ports'),
-            selected: state.session.allPorts,
-            onSelected: connected ? null : (v) => state.session.allPorts = v,
-          ),
-          const SizedBox(width: 12),
-          SegmentedButton<TraceView>(
-            segments: const [
-              ButtonSegment(
-                  value: TraceView.grouped,
-                  icon: Icon(Icons.view_list),
-                  label: Text('Grouped')),
-              ButtonSegment(
-                  value: TraceView.live,
-                  icon: Icon(Icons.stream),
-                  label: Text('Live')),
-              ButtonSegment(
-                  value: TraceView.graphics,
-                  icon: Icon(Icons.show_chart),
-                  label: Text('Graphics')),
-            ],
-            selected: {state.model.view},
-            onSelectionChanged: (s) => state.model.setView(s.first),
-          ),
-          IconButton.filledTonal(
-            tooltip: state.model.paused ? 'Resume' : 'Pause',
-            onPressed: () => state.model.setPaused(!state.model.paused),
-            icon: Icon(state.model.paused ? Icons.play_arrow : Icons.pause),
-          ),
-          IconButton.filledTonal(
-            tooltip: 'Clear trace',
-            onPressed: state.model.clear,
-            icon: const Icon(Icons.delete_sweep),
-          ),
-          const SizedBox(width: 12),
-          _RecordButton(state: state),
-          _LogMenu(state: state),
-          OutlinedButton.icon(
-            onPressed: connected
-                ? () => showDialog(
-                    context: context,
-                    builder: (_) => _SendDialog(state: state))
-                : null,
-            icon: const Icon(Icons.send),
-            label: const Text('Send'),
-          ),
-          IconButton(
-            tooltip: 'Cyclic transmit list',
-            onPressed: () => showDialog(
-                context: context, builder: (_) => _TxListDialog(state: state)),
-            icon: Badge(
-              isLabelVisible: state.session.tx.running > 0,
-              label: Text('${state.session.tx.running}'),
-              child: const Icon(Icons.repeat),
-            ),
-          ),
-          SizedBox(
-            width: cap(180),
-            child: TextField(
-              decoration: const InputDecoration(
-                labelText: 'ID filter (hex)',
-                hintText: '100, 200-2FF',
-                border: OutlineInputBorder(),
-                isDense: true,
-              ),
-              onChanged: state.model.setFilter,
-            ),
-          ),
-          if (!_nativeMenus)
-            PopupMenuButton<void Function()>(
-              tooltip: 'More',
-              icon: const Icon(Icons.more_vert),
-              onSelected: (action) => action(),
-              itemBuilder: (_) => [
-                PopupMenuItem(
-                  value: () => state._checkUpdate(manual: true),
-                  child: const ListTile(
-                      dense: true,
-                      leading: Icon(Icons.system_update),
-                      title: Text('Check for updates')),
-                ),
-                PopupMenuItem(
-                  value: openReleasePage,
-                  child: const ListTile(
-                      dense: true,
-                      leading: Icon(Icons.info_outline),
-                      title: Text('Releases')),
-                ),
-              ],
-            ),
-          Text('v$appVersion',
-              style: const TextStyle(fontSize: 11, color: Color(0xFF9E9E9E))),
-        ],
-      ),
-    );
-    });
-  }
-}
 
 // ---------------------------------------------------------------------------
 
@@ -1184,7 +941,7 @@ class _StatusBar extends StatelessWidget {
                 ],
                 _stat('Frames', '${model.totalFrames}'),
                 _stat('Rate', '${model.framesPerSecond.round()} /s'),
-                for (var ch = 0; ch < TraceModel.channels; ch++)
+                for (var ch = 0; ch < state.session.visibleChannels; ch++)
                   _stat('Load ${ch + 1}',
                       '${model.busLoadPercent[ch].toStringAsFixed(1)} %'),
                 _stat('IDs', '${model.groupedRows.length}'),

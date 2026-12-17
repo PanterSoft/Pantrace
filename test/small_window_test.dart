@@ -17,6 +17,17 @@ void main() {
       await tester.pumpWidget(const PantraceApp());
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+      // The trace is what the window is for: most of it stays visible.
+      final tools = tester.getRect(find.text('Log files')).bottom;
+      expect(tools, lessThan(size.height * 0.4), reason: 'toolbar too tall at $size');
+
+      // Each bus keeps its own rows; none of CAN2 shares a line with CAN1.
+      await tester.tap(find.text('Add CAN2'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final can1 = tester.getRect(find.byKey(const ValueKey('advanced0')));
+      final can2 = tester.getRect(find.text('CAN2'));
+      expect(can2.top, greaterThan(can1.bottom), reason: 'channels mixed at $size');
 
       // Controls that must remain reachable without a maximised window.
       for (final label in ['Connect', 'Load DBC', 'Record', 'Log files']) {
