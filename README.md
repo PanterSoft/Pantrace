@@ -175,7 +175,7 @@ Windows, then builds release packages natively on each OS and CPU:
 
 A push to `main` bumps the version, tags it and publishes every package with a
 `SHA256SUMS` file. The in-app updater downloads the installer matching the
-machine's architecture.
+machine's architecture and installs it only if it matches that file.
 
 ## License
 
