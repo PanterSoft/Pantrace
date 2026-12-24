@@ -359,8 +359,15 @@ class Session extends ChangeNotifier {
   /// Throws when [bytes] is not a readable DBC; a loaded one then stays.
   /// [file] is the path to load it from next time.
   void loadDbc(int ch, String name, List<int> bytes, {String? file}) {
-    // DBCs from older tools are latin-1; allowMalformed keeps those readable.
-    final db = parseDbc(utf8.decode(bytes, allowMalformed: true));
+    // Vector's editors save the Windows code page, so a degree sign is not
+    // valid UTF-8.
+    String text;
+    try {
+      text = utf8.decode(bytes);
+    } on FormatException {
+      text = latin1.decode(bytes);
+    }
+    final db = parseDbc(text);
     model.loadDbc(ch, db, name);
     model.addStatus('CAN${ch + 1}: loaded $name: '
         '${db.messageCount} messages, ${db.signalCount} signals');

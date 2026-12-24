@@ -130,7 +130,7 @@ class SignalSeries {
   String format(double v) {
     final named = signal.valueTable[v.round()];
     if (named != null && v == v.roundToDouble()) return named;
-    return formatNumber(v) + (unit.isEmpty ? '' : ' $unit');
+    return signal.number(v) + (unit.isEmpty ? '' : ' $unit');
   }
 }
 
@@ -211,9 +211,9 @@ class SignalPlot extends ChangeNotifier {
   /// Appends [s]'s value in [f] (a frame of [msg]) — also how a newly added
   /// series is filled from the trace buffer.
   static void sample(SignalSeries s, DbcMessage msg, CanFrame f) {
+    if (f.rtr || f.isError || !s.signal.fits(f.data.length)) return;
     // A multiplexed signal is only in frames whose selector picks its page.
-    if (!msg.signalsFor(f.data).any((x) => x.name == s.signal.name)) return;
-    if (f.rtr || f.isError) return;
+    if (!msg.selects(s.signal, f.data)) return;
     s.add(f.timestamp.microsecondsSinceEpoch, s.signal.decode(f.data));
   }
 
@@ -282,10 +282,16 @@ List<double> niceTicks(double lo, double hi, {int count = 4}) {
   final mag = math.pow(10, (math.log(raw) / math.ln10).floor()).toDouble();
   final norm = raw / mag;
   final step = (norm < 1.5 ? 1 : norm < 3 ? 2 : norm < 7 ? 5 : 10) * mag;
-  final first = (lo / step).ceil() * step;
-  return [
-    for (var v = first; v <= hi + step * 1e-9; v += step)
-      // Snap float drift (0.30000000000000004) back onto the grid.
-      double.parse((v).toStringAsPrecision(12)),
-  ];
+  final first = (lo / step).ceilToDouble() * step;
+  final out = <double>[];
+  // Counted, not stepped: up at 1e18 adding a small step changes nothing, and
+  // a loop waiting to pass [hi] would never end.
+  for (var i = 0; i <= 4 * count; i++) {
+    final v = first + i * step;
+    if (v > hi + step * 1e-9) break;
+    // Snap float drift (0.30000000000000004) back onto the grid.
+    final snapped = double.parse(v.toStringAsPrecision(12));
+    if (out.isEmpty || snapped > out.last) out.add(snapped);
+  }
+  return out;
 }

@@ -736,7 +736,7 @@ class _GroupedTable extends StatelessWidget {
                   style: _mono.copyWith(fontWeight: FontWeight.bold))),
           Expanded(
               flex: 2,
-              child: Text('${s.rawFrom(data)}',
+              child: Text(s.fits(data.length) ? '${s.rawFrom(data)}' : '',
                   style: _mono.copyWith(color: Colors.grey))),
           Expanded(
               flex: 2,
