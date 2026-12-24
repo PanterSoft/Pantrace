@@ -93,13 +93,14 @@ String assetUrl(String tag, {String repo = _repo}) =>
 /// Download the [tag] release and hand it to the OS installer, then quit so the
 /// files being replaced are not in use. Never returns on success. Throws
 /// otherwise, leaving the running install untouched. [beforeExit] runs once the
-/// download is complete, to finish what must not be cut off.
+/// download is complete and verified, to finish what must not be cut off.
 Future<Never> downloadAndInstall(String tag,
     {void Function(double)? onProgress,
     Future<void> Function()? beforeExit,
     String repo = _repo}) async {
   final file = File('${Directory.systemTemp.path}/$_assetName');
   await download(assetUrl(tag, repo: repo), file, onProgress);
+  await verify(file, tag, repo: repo);
   // coverage:ignore-start replaces the running app and exits the process
   await beforeExit?.call();
   if (Platform.isWindows) {
@@ -121,6 +122,37 @@ Future<Never> downloadAndInstall(String tag,
   }
   exit(0);
   // coverage:ignore-end
+}
+
+/// Throws unless [file] is what the SHA256SUMS of the [tag] release lists for
+/// this platform's asset; a file that is not is deleted.
+@visibleForTesting
+Future<void> verify(File file, String tag, {String repo = _repo}) async {
+  final sums = File('${file.path}.sha256');
+  await download('$downloadBase/$repo/releases/download/$tag/SHA256SUMS', sums, null);
+  final listed = RegExp('^([0-9a-f]{64}) [ *]${RegExp.escape(_assetName!)}\$', multiLine: true)
+      .firstMatch(sums.readAsStringSync())
+      ?.group(1);
+  sums.deleteSync();
+  if (listed == null || listed != await sha256Of(file)) {
+    file.deleteSync();
+    throw const FormatException('the download does not match its published checksum');
+  }
+}
+
+/// SHA-256 of [file] in lower-case hex, from the tool the OS comes with.
+@visibleForTesting
+Future<String> sha256Of(File file) async {
+  final res = Platform.isWindows
+      ? await Process.run('certutil', ['-hashfile', file.path, 'SHA256'])
+      : await Process.run('shasum', ['-a', '256', file.path]);
+  // certutil puts a (translated) line of text before and after the hash.
+  final hash = RegExp(r'^\\?([0-9a-fA-F]{64})\b', multiLine: true).firstMatch('${res.stdout}');
+  if (res.exitCode != 0 || hash == null) {
+    throw ProcessException(Platform.isWindows ? 'certutil' : 'shasum', [file.path],
+        'no checksum: ${res.stderr}', res.exitCode);
+  }
+  return hash.group(1)!.toLowerCase();
 }
 
 /// Shell commands that replace [app] with the one in [dmg] and start it. The

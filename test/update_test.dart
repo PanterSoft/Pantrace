@@ -13,6 +13,7 @@ class _GitHub {
   String tag = 'v9.9.9';
   int status = 200;
   List<int> asset = utf8.encode('installer bytes');
+  String sums = '';
   bool chunked = false; // no Content-Length, so no progress is possible
 
   Future<void> start() async {
@@ -21,6 +22,8 @@ class _GitHub {
       req.response.statusCode = status;
       if (status == 200 && req.uri.path.endsWith('/releases/latest')) {
         req.response.write(jsonEncode({'tag_name': tag}));
+      } else if (status == 200 && req.uri.path.endsWith('/v9.9.9/SHA256SUMS')) {
+        req.response.write(sums);
       } else if (status == 200) {
         if (!chunked) req.response.contentLength = asset.length;
         req.response.add(asset);
@@ -90,6 +93,37 @@ void main() {
       gh.status = 404;
       await expectLater(download('$downloadBase/x', out, null),
           throwsA(predicate((e) => '$e'.contains('download failed (404)'))));
+    });
+
+    test('only a download that matches its published checksum is installed', () async {
+      const hash = 'e34210a6de4f653edf588301431c3d69a633638cbf587345cc50a7fed9f38f4c';
+      final file = File('${Directory.systemTemp.createTempSync("pantrace it's").path}/asset');
+      Future<void> check() async {
+        file.writeAsStringSync('installer bytes');
+        await verify(file, 'v9.9.9');
+      }
+
+      os = 'macos';
+      try {
+        gh.sums = '${'0' * 64}  Pantrace-linux-x64.tar.gz\n$hash  Pantrace-macos.dmg\n';
+        await check();
+        expect(file.existsSync(), isTrue);
+
+        for (final bad in [
+          '${'0' * 64}  Pantrace-macos.dmg\n',
+          '$hash  Pantrace-linux-x64.tar.gz\n', // ours is not listed
+          '',
+        ]) {
+          gh.sums = bad;
+          await expectLater(check(), throwsFormatException);
+          expect(file.existsSync(), isFalse);
+        }
+        // The whole way: stops before anything is replaced.
+        await expectLater(downloadAndInstall('v9.9.9'), throwsFormatException);
+      } finally {
+        os = Platform.operatingSystem;
+      }
+      await expectLater(sha256Of(file), throwsA(isA<ProcessException>()));
     });
 
     test('a failed download leaves the running install alone', () async {
@@ -212,6 +246,7 @@ void main() {
         expect('${installer.replaceAll('{#Arch}', a)}.exe', assetUrl('v1').split('/').last);
       }
       expect(ci, contains('Pantrace-macos.dmg'));
+      expect(ci, contains('sha256sum Pantrace-* | tee SHA256SUMS'));
       os = 'macos';
       expect(assetUrl('v1.2.3'),
           matches(r'^https://github\.com/.+/releases/download/v1\.2\.3/Pantrace-'));
