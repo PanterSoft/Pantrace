@@ -48,7 +48,8 @@ back. One Flutter codebase, no native plugin code.
   the view's buffer, as any of the formats below. Written to disk every second
   and finished when you quit; MF4 recordings are flagged unfinalised until
   then, so a crash still leaves a recoverable file
-- **Log files** — open a log into the trace (offline analysis), replay one onto
+- **Log files** — open a log into the trace (offline analysis; it replaces the
+  trace unless a bus is connected, then it is added), replay one onto
   the connected buses with its original timing (0.25×–10×, loop, channel
   mapping), or export the trace buffer
 - **Statistics** — frames/s and per-channel bus load
@@ -160,7 +161,7 @@ asammdf in both directions:
 | ASAM MDF 4.1 | `.mf4` `.mdf` | CANape, CANoe, asammdf, CANedge — standard CAN bus-logging layout; reads DT/DZ/DL/HL data, sorted and unsorted |
 | candump | `.log` | Linux can-utils (`candump -l`, `canplayer`), python-can |
 | PCAN trace | `.trc` | PCAN-View (writes 2.1, reads 1.x and 2.x) |
-| CSV | `.csv` | spreadsheets |
+| CSV | `.csv` | spreadsheets; reads [CANsub](https://www.csselectronics.com/products/can-fd-usb-interface-ethernet-cansub-2) (webCAN) and [CANedge](https://www.csselectronics.com/products/can-bus-data-logger-4g-lte-canedge3-gnss) (mdf2csv) CSV too |
 
 ## CI/CD
 

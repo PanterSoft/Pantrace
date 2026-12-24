@@ -204,6 +204,21 @@ void main() {
     session.dispose();
   });
 
+  test('opening a log replaces the trace, unless a bus is feeding it', () async {
+    DecodedLog log(int year, int id) => DecodedLog(
+        [CanFrame(id: id, data: Uint8List(0), timestamp: DateTime(year))]);
+    session.openLog('new.blf', log(2026, 1));
+    session.openLog('old.blf', log(2020, 2));
+    expect(session.model.groupedRows.map((r) => r.id), [2]);
+    // Times count from the first frame of the log on screen.
+    expect(session.model.measurementStart, DateTime(2020));
+
+    await session.connect(0);
+    session.openLog('new.blf', log(2026, 1));
+    expect(session.model.groupedRows.map((r) => r.id), unorderedEquals([1, 2]));
+    session.dispose();
+  });
+
   test('a bus that opens after the window closed is closed again', () async {
     stub.opening = Completer();
     final connecting = session.connect(0);
