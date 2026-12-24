@@ -200,15 +200,15 @@ class _TracerPageState extends State<TracerPage> {
   /// into the save dialog wins over the menu choice.
   Future<void> _export(LogFormat format) async {
     final frames = model.bufferedFrames;
-    final uri = await FilePicker.saveFile(
-      dialogTitle: 'Export trace as ${format.label}',
-      fileName: 'cantrace.${format.extension}',
-      bytes: await encodeLog(format, frames),
-    );
-    if (uri == null) return;
-    final path = uri.toFilePath();
-    final typed = LogFormat.fromPath(path);
     try {
+      final uri = await FilePicker.saveFile(
+        dialogTitle: 'Export trace as ${format.label}',
+        fileName: 'cantrace.${format.extension}',
+        bytes: await encodeLog(format, frames),
+      );
+      if (uri == null) return;
+      final path = uri.toFilePath();
+      final typed = LogFormat.fromPath(path);
       if (typed != null && typed != format) {
         File(path).writeAsBytesSync(await encodeLog(typed, frames));
       }
@@ -226,13 +226,13 @@ class _TracerPageState extends State<TracerPage> {
 
   /// Asks for a file and streams every frame from now on into it.
   Future<void> _startRecording(LogFormat format) async {
-    final uri = await FilePicker.saveFile(
-      dialogTitle: 'Record trace as ${format.label}',
-      fileName: 'trace-${_fileStamp(DateTime.now())}.${format.extension}',
-      bytes: Uint8List(0),
-    );
-    if (uri == null) return;
     try {
+      final uri = await FilePicker.saveFile(
+        dialogTitle: 'Record trace as ${format.label}',
+        fileName: 'trace-${_fileStamp(DateTime.now())}.${format.extension}',
+        bytes: Uint8List(0),
+      );
+      if (uri == null) return;
       model.startRecording(uri.toFilePath(), format: format);
     } catch (e) {
       _toast('Could not start recording: $e');

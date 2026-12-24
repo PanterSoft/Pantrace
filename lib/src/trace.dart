@@ -7,6 +7,8 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 
 import 'can.dart';
@@ -101,7 +103,15 @@ class TraceModel extends ChangeNotifier {
   int totalFrames = 0;
   int errorFrames = 0;
   int _framesSinceTick = 0;
+
+  /// Averaged over the last second, like the bus load: over one repaint a bus
+  /// with ten frames a second would flicker between 0 and 20.
   double framesPerSecond = 0;
+
+  /// What each tick of that second counted: its start, frames, bits per bus.
+  final _ticks = ListQueue<(int, int, List<double>)>();
+  final _clock = Stopwatch()..start();
+  int _tickStart = 0;
   final _bitsSinceTick = List<double>.filled(channels, 0);
   final busLoadPercent = List<double>.filled(channels, 0);
   final bitrates = List<int>.filled(channels, 500000);
@@ -119,14 +129,22 @@ class TraceModel extends ChangeNotifier {
       _sinceFlush.reset();
       _record((r) => r.flush());
     }
-    framesPerSecond = _framesSinceTick * 20.0;
+    final now = _clock.elapsedMicroseconds;
+    _ticks.addLast((_tickStart, _framesSinceTick, List.of(_bitsSinceTick)));
+    while (_ticks.length > 20) {
+      _ticks.removeFirst();
+    }
+    // At least the nominal time; more when the machine was too busy to tick.
+    final seconds = math.max(_ticks.length * 0.05, (now - _ticks.first.$1) / 1e6);
+    framesPerSecond = _ticks.fold(0, (n, t) => n + t.$2) / seconds;
     for (var c = 0; c < channels; c++) {
+      final bits = _ticks.fold(0.0, (n, t) => n + t.$3[c]);
       final br = bitrates[c];
-      busLoadPercent[c] =
-          br == 0 ? 0 : (_bitsSinceTick[c] * 20.0 / br * 100).clamp(0, 100);
+      busLoadPercent[c] = br == 0 ? 0 : (bits / seconds / br * 100).clamp(0, 100);
       _bitsSinceTick[c] = 0;
     }
     _framesSinceTick = 0;
+    _tickStart = now;
     notifyListeners();
   }
 

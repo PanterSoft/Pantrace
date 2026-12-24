@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -232,6 +233,23 @@ void main() {
       expect(m.totalFrames, 200000);
       // A ring buffer, not a list shifted per frame: well under a second.
       expect(clock.elapsedMilliseconds, lessThan(5000));
+      m.dispose();
+    });
+
+    test('rate and load are averages over a second, not over one repaint', () async {
+      // 10 frames a second: a 50 ms window shows 0, 20, 0, 0, 20 ...
+      final m = TraceModel();
+      final seen = <double>[];
+      m.addListener(() => seen.add(m.framesPerSecond));
+      final clock = Stopwatch()..start();
+      for (var i = 1; clock.elapsedMilliseconds < 2200; i++) {
+        m.add(CanFrame(id: 1, data: b([1, 2, 3, 4, 5, 6, 7, 8])));
+        await Future<void>.delayed(Duration(milliseconds: 100 * i - clock.elapsedMilliseconds));
+      }
+      final settled = seen.skip(seen.length ~/ 2);
+      expect(settled.reduce(math.min), greaterThan(5));
+      expect(settled.reduce(math.max), lessThan(15));
+      expect(m.busLoadPercent[0], closeTo(10 * 111 / 500000 * 100, 0.12));
       m.dispose();
     });
 

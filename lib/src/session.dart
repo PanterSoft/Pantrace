@@ -35,6 +35,9 @@ class Channel {
   int? dataBitrate;
   bool connecting = false;
   bool get connected => bus != null;
+
+  /// Has a claim on [device]: a scan must not change it, nobody else open it.
+  bool get inUse => connected || connecting;
 }
 
 class Session extends ChangeNotifier {
@@ -166,8 +169,14 @@ class Session extends ChangeNotifier {
         ? 'scan: no CAN interfaces found (virtual bus only)'
         : 'scan: $hw CAN interface${hw == 1 ? '' : 's'} found');
     scanning = false;
-    devices = found;
+    // An adapter in use does not answer the scan, but it is still there.
+    devices = {
+      ...found,
+      for (final c in channels)
+        if (c.inUse && c.device != null) c.device!,
+    }.toList();
     for (final (i, c) in channels.indexed) {
+      if (c.inUse) continue;
       if (c.device != null && !found.contains(c.device)) c.device = null;
       // The chosen interface wins as soon as it is plugged in.
       final at = c.chosen == null ? -1 : found.indexOf(c.chosen!);
@@ -217,10 +226,10 @@ class Session extends ChangeNotifier {
   Future<void> connect(int ch) async {
     final c = channels[ch];
     final d = c.device;
-    if (d == null) return;
+    if (d == null || c.inUse) return;
     // One physical interface cannot be two buses; the virtual one can.
     if (d.backend != 'virtual' &&
-        channels.any((o) => o != c && o.connected && o.device == d)) {
+        channels.any((o) => o != c && o.inUse && o.device == d)) {
       _problem('${d.label} is already in use by another channel');
       return;
     }
@@ -234,6 +243,8 @@ class Session extends ChangeNotifier {
         // The backend closes itself when the device goes away.
         if (!b.isOpen && c.bus == b) {
           c.bus = null;
+          tx.stopAll(channel: ch);
+          if (c.share != null) unawaited(setShared(ch, false));
           _changed();
         }
       });
@@ -278,6 +289,8 @@ class Session extends ChangeNotifier {
     if (on && b != null) {
       final s = CanShare(b,
           onClientSent: (f) => model.add(f.withChannel(ch)),
+          onRefused: (e) =>
+              model.addStatus('CAN${ch + 1}: a frame from a sharing client was not sent: $e'),
           busEchoes: c.device?.backend == 'virtual');
       try {
         final endpoints = await s.start();
@@ -338,11 +351,13 @@ class Session extends ChangeNotifier {
   /// how many frames were loaded.
   int openLog(String name, DecodedLog log) {
     final dropped = model.addOffline(log.frames);
+    final loaded = log.frames.length - dropped;
     final notes = [
+      if (loaded > TraceModel.liveCapacity)
+        'the live view holds the last ${TraceModel.liveCapacity}',
       if (log.skipped > 0) '${log.skipped} unsupported records skipped',
       if (dropped > 0) '$dropped frames on channels beyond CAN${TraceModel.channels}',
     ];
-    final loaded = log.frames.length - dropped;
     model.addStatus('loaded $loaded frames from $name'
         '${notes.isEmpty ? '' : ' (${notes.join(', ')})'}');
     for (final f in log.frames) {
