@@ -343,6 +343,10 @@ class _Mdf {
   final zlib = ZLibCodec();
   _Mdf(this.bytes) : d = ByteData.sublistView(bytes);
 
+  /// An unfinalised file's last DT block, whose length was never written:
+  /// it runs to the end of the file.
+  var lastDt = 0;
+
   int u64(int at) => d.getUint64(at, Endian.little);
 
   _Blk block(int at) {
@@ -375,7 +379,8 @@ class _Mdf {
     final b = block(at);
     switch (b.id) {
       case 'DT' || 'SD' || 'RD':
-        return Uint8List.sublistView(bytes, b.dataAt, b.at + b.length);
+        final end = b.at == lastDt ? bytes.length : b.at + b.length;
+        return Uint8List.sublistView(bytes, b.dataAt, end);
       case 'DZ':
         final zipType = bytes[b.dataAt + 2];
         final param = d.getUint32(b.dataAt + 4, Endian.little);
@@ -474,6 +479,14 @@ class _Mdf {
       final b = d.getFloat64(cc.dataAt + 32, Endian.little);
       return a + b * raw;
     }
+    if (type == 5) {
+      // Value to value table without interpolation, e.g. DLC -> data length.
+      for (var i = 0; i + 1 < valCount; i += 2) {
+        if (d.getFloat64(cc.dataAt + 24 + 8 * i, Endian.little) == raw) {
+          return d.getFloat64(cc.dataAt + 32 + 8 * i, Endian.little);
+        }
+      }
+    }
     return raw;
   }
 }
@@ -492,6 +505,15 @@ DecodedLog readMf4(Uint8List bytes) {
     throw LogFormatException('MDF $version is not supported, only MDF 4.x');
   }
   final hd = m.block(64);
+  // Unfinalised (a crashed recording, or a CANedge log as the logger writes
+  // it): the last DT block's length is stale.
+  if (String.fromCharCodes(bytes.sublist(0, 8)) == 'UnFinMF ' &&
+      m.d.getUint16(60, Endian.little) & 0x4 != 0) {
+    for (var dgAt = hd.links[0]; dgAt != 0; dgAt = m.block(dgAt).links[0]) {
+      final at = m.block(dgAt).links[2];
+      if (at > m.lastDt && m.block(at).id == 'DT') m.lastDt = at;
+    }
+  }
   final startNs = m.u64(hd.dataAt);
   final localTime = bytes[hd.dataAt + 12] & 1 != 0;
   var start = DateTime.fromMicrosecondsSinceEpoch(startNs ~/ 1000, isUtc: localTime);
@@ -586,7 +608,11 @@ DecodedLog readMf4(Uint8List bytes) {
       final t = start.add(Duration(microseconds: (seconds * 1e6).round()));
       int? val(String name) {
         final c = field(name);
-        return c == null ? null : m.uint(rec, c.byteOffset, c.bitOffset, c.bits, c.dataType == _dtUintBe);
+        if (c == null) return null;
+        // A logger writing one group per bus and frame type stores BusChannel,
+        // IDE and Dir as constants (a zero-bit field plus a conversion).
+        if (c.cc != 0) return m.number(c, rec).round();
+        return m.uint(rec, c.byteOffset, c.bitOffset, c.bits, c.dataType == _dtUintBe);
       }
 
       // Raw bus channel for now; whether it counts from 0 or 1 is decided
