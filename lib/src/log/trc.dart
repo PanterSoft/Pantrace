@@ -153,7 +153,7 @@ CanFrame? _v1(List<String> t, DateTime start) {
   if (id == null || dlc == null || dlc > 8) return null;
   final rest = t.sublist(i + 2);
   final rtr = rest.isNotEmpty && rest.first == 'RTR';
-  final data = rtr ? Uint8List(0) : _hexBytes(rest, dlc);
+  final data = rtr ? Uint8List(dlc) : _hexBytes(rest, dlc);
   if (data == null) return null;
   return CanFrame(
       id: id, extended: t[i].length > 4, rtr: rtr, data: data,
@@ -185,7 +185,7 @@ CanFrame? _v2(List<String> t, List<String> cols, DateTime start) {
   final len = at['l'] != null ? int.tryParse(at['l']!) : (dlc == null ? null : dlcToLength(dlc, fd: fd));
   if (id == null || len == null || len > (fd ? 64 : 8)) return null;
   final rtr = type == 'RR';
-  final data = rtr ? Uint8List(0) : _hexBytes(t.sublist(dataFrom.clamp(0, t.length)), len);
+  final data = rtr ? Uint8List(len) : _hexBytes(t.sublist(dataFrom.clamp(0, t.length)), len);
   if (data == null) return null;
   return CanFrame(
     id: id,

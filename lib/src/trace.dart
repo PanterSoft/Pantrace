@@ -22,6 +22,10 @@ class TraceRow {
   final int id;
   final bool extended;
   final int channel;
+
+  /// A remote frame: a request for the message, so it gets a row of its own
+  /// instead of blanking the one with the data.
+  final bool rtr;
   int count = 0;
   Uint8List data;
   FrameDirection direction;
@@ -36,7 +40,7 @@ class TraceRow {
   int changedMask = 0;
 
   TraceRow(this.id, this.extended, this.channel, this.data, this.lastSeen,
-      this.direction);
+      this.direction, {this.rtr = false});
 
   /// Mean interval over the last two occurrences, in milliseconds.
   double? get periodMs {
@@ -45,11 +49,12 @@ class TraceRow {
     return lastSeen.difference(p).inMicroseconds / 1000.0;
   }
 
-  /// Unique per (channel, id, extended); the same id on two buses is two rows.
-  int get key => rowKey(channel, id, extended);
+  /// Unique per (channel, id, extended, rtr); the same id on two buses is two
+  /// rows.
+  int get key => rowKey(channel, id, extended, rtr);
 
-  static int rowKey(int channel, int id, bool extended) =>
-      (channel << 32) | DbcDatabase.key(id, extended);
+  static int rowKey(int channel, int id, bool extended, bool rtr) =>
+      (channel << 33) | (rtr ? 1 << 32 : 0) | DbcDatabase.key(id, extended);
 }
 
 enum TraceView { live, grouped, graphics }
@@ -151,7 +156,7 @@ class TraceModel extends ChangeNotifier {
   /// Nominal frame length on the wire, ignoring bit stuffing (which adds up to
   /// ~20% on pathological payloads). Good enough for a load indicator.
   static int frameBits(CanFrame f) {
-    if (!f.fd) return (f.extended ? 67 : 47) + 8 * f.data.length;
+    if (!f.fd) return (f.extended ? 67 : 47) + (f.rtr ? 0 : 8 * f.data.length);
     return fdArbitrationBits(f) + fdDataBits(f);
   }
 
@@ -239,11 +244,11 @@ class TraceModel extends ChangeNotifier {
     totalFrames++;
     plot.feed(frame, messageFor(frame.channel, frame.id, frame.extended));
 
-    final key = TraceRow.rowKey(frame.channel, frame.id, frame.extended);
+    final key = TraceRow.rowKey(frame.channel, frame.id, frame.extended, frame.rtr);
     final existing = _rows[key];
     if (existing == null) {
       _rows[key] = TraceRow(frame.id, frame.extended, frame.channel, frame.data,
-          frame.timestamp, frame.direction)
+          frame.timestamp, frame.direction, rtr: frame.rtr)
         ..count = 1
         ..fd = frame.fd
         ..brs = frame.brs;
@@ -454,7 +459,7 @@ class TraceModel extends ChangeNotifier {
       // id on both buses ends up adjacent, which is what a gateway check wants.
       if (c != 0) return sign * c;
       final byId = _byId(a, b);
-      return byId != 0 ? byId : a.channel.compareTo(b.channel);
+      return byId != 0 ? byId : a.key.compareTo(b.key); // channel, then data before RTR
     });
     return out;
   }

@@ -315,8 +315,11 @@ class Session extends ChangeNotifier {
     checkSendable(template, fdMode: c.dataBitrate != null);
     final frame = CanFrame(
         id: template.id,
-        // FD payloads only come in some lengths; pad like the controller would.
-        data: template.fd && fdPaddedLength(template.data.length) != template.data.length
+        // A remote frame has a length but no payload. FD payloads only come in
+        // some lengths; pad like the controller would.
+        data: template.rtr
+            ? Uint8List(template.data.length)
+            : template.fd && fdPaddedLength(template.data.length) != template.data.length
             ? (Uint8List(fdPaddedLength(template.data.length))..setAll(0, template.data))
             : template.data,
         extended: template.extended,
