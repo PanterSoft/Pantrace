@@ -91,7 +91,7 @@ String describeErrorFrame(Uint8List raw) {
 // ---------------------------------------------------------------------------
 
 const _afCan = 29, _sockRaw = 3, _canRaw = 1;
-const _solCanRaw = 101, _canRawFdFrames = 5;
+const _solCanRaw = 101, _canRawErrFilter = 2, _canRawFdFrames = 5;
 const _siocgifindex = 0x8933;
 const _fSetfl = 4, _oNonblock = 0x800;
 
@@ -121,7 +121,7 @@ class Libc {
   final LibcClose close;
   final LibcFcntl fcntl;
 
-  /// Only needed for CAN FD; a test that does not do FD may leave it out.
+  /// For CAN FD and error frames; a test that has neither may leave it out.
   final LibcSetsockopt? setsockopt;
 
   Libc({
@@ -162,6 +162,10 @@ class SocketCanBus implements CanBus {
   final _status = StreamController<String>.broadcast();
   late Pointer<Uint8> _rxBuf;
 
+  /// The interface's directory in sysfs, null when there was none to watch.
+  Directory? _netdev;
+  final _sinceCheck = Stopwatch();
+
   @override
   Stream<CanFrame> get frames => _frames.stream;
   @override
@@ -171,18 +175,25 @@ class SocketCanBus implements CanBus {
 
   @override
   Future<void> open(String address, int bitrate, {int? dataBitrate}) async {
+    if (address.length > 15) throw CanBusException('interface name too long');
     await _ensureInterfaceUp(address, bitrate, dataBitrate);
 
     _fd = _c.socket(_afCan, _sockRaw, _canRaw);
     if (_fd < 0) throw CanBusException('socket(PF_CAN) failed (errno $_fd)');
     _canFd = dataBitrate != null;
-    if (_canFd) _enableFd(address);
+    if (_canFd && !_setOption(_canRawFdFrames, 1)) {
+      _c.close(_fd);
+      _fd = -1;
+      throw CanBusException('$address does not support CAN FD');
+    }
+    // Error frames are off by default: ask for every class. Tracing works
+    // without them, so a refusal is no reason to fail.
+    _setOption(_canRawErrFilter, 0x1FFFFFFF);
 
     // Resolve ifname -> ifindex through SIOCGIFINDEX on a struct ifreq.
     final ifreq = calloc<Uint8>(40);
     try {
       final name = address.codeUnits;
-      if (name.length > 15) throw CanBusException('interface name too long');
       for (var i = 0; i < name.length; i++) {
         ifreq[i] = name[i];
       }
@@ -213,6 +224,11 @@ class SocketCanBus implements CanBus {
 
     _c.fcntl(_fd, _fSetfl, _oNonblock);
     _rxBuf = calloc<Uint8>(canFdFrameSize);
+    final netdev = Directory('${SocketCanBackend.sysClassNet}/$address');
+    _netdev = netdev.existsSync() ? netdev : null;
+    _sinceCheck
+      ..reset()
+      ..start();
 
     // ponytail: non-blocking socket drained on a 1 ms timer. Simple and good
     // for a few thousand frames/s; move the read loop into an Isolate with a
@@ -220,25 +236,33 @@ class SocketCanBus implements CanBus {
     _poll = Timer.periodic(const Duration(milliseconds: 1), (_) => _drain());
   }
 
-  /// With CAN_RAW_FD_FRAMES the socket hands out both frame sizes; each read
-  /// returns exactly one frame and its size says which kind it is.
-  void _enableFd(String address) {
+  /// Sets a 32-bit SOL_CAN_RAW option; false when the kernel refuses.
+  bool _setOption(int name, int value) {
     final set = _c.setsockopt;
-    final one = calloc<Uint8>(4);
+    final v = calloc<Uint8>(4);
     try {
-      ByteData.view(one.asTypedList(4).buffer).setInt32(0, 1, Endian.host);
-      if (set == null || set(_fd, _solCanRaw, _canRawFdFrames, one, 4) < 0) {
-        _c.close(_fd);
-        _fd = -1;
-        throw CanBusException('$address does not support CAN FD');
-      }
+      ByteData.view(v.asTypedList(4).buffer).setUint32(0, value, Endian.host);
+      return set != null && set(_fd, _solCanRaw, name, v, 4) >= 0;
     } finally {
-      calloc.free(one);
+      calloc.free(v);
     }
   }
 
   void _drain() {
     if (_fd < 0) return;
+    // A read from a pulled adapter fails just like one with nothing to read,
+    // so look once a second whether the interface still exists.
+    if (_sinceCheck.elapsedMilliseconds >= 1000) {
+      _sinceCheck.reset();
+      final dev = _netdev;
+      if (dev != null && !dev.existsSync()) {
+        _status.add('${dev.uri.pathSegments.lastWhere((s) => s.isNotEmpty)} is gone');
+        close();
+        return;
+      }
+    }
+    // With CAN_RAW_FD_FRAMES the socket hands out both frame sizes; each read
+    // returns exactly one frame and its size says which kind it is.
     final size = _canFd ? canFdFrameSize : canFrameSize;
     for (var i = 0; i < 512; i++) {
       final n = _c.read(_fd, _rxBuf, size);

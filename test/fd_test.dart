@@ -178,7 +178,7 @@ BA_ "VFrameFormat" BO_ 770 0;
         final got = <CanFrame>[];
         bus.frames.listen(got.add);
         await bus.open('can0', 500000, dataBitrate: 2000000);
-        expect(opts, [(101, 5)]); // SOL_CAN_RAW, CAN_RAW_FD_FRAMES
+        expect(opts, [(101, 5), (101, 2)]); // SOL_CAN_RAW: CAN_RAW_FD_FRAMES, CAN_RAW_ERR_FILTER
         rx.add(encodeCanFdFrame(fdFrame(0x300, seq(64))));
         rx.add(encodeCanFrame(CanFrame(id: 0x100, data: seq(1))));
         await settle();
