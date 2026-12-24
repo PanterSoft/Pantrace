@@ -103,6 +103,7 @@ class TraceModel extends ChangeNotifier {
 
   // Filters
   String idFilter = '';
+  List<(int, int)> _idRanges = const [];
 
   // Statistics
   int totalFrames = 0;
@@ -360,6 +361,7 @@ class TraceModel extends ChangeNotifier {
 
   void setFilter(String text) {
     idFilter = text.trim();
+    _idRanges = parseIdFilter(idFilter);
     notifyListeners();
   }
 
@@ -381,28 +383,33 @@ class TraceModel extends ChangeNotifier {
   DbcMessage? messageFor(int channel, int id, bool extended) =>
       dbcs[channel]?.lookup(id, extended);
 
-  /// Accepts an id filter of comma-separated hex ids and hex ranges,
-  /// e.g. "123, 200-2FF". Empty means everything.
-  static bool matchesIdFilter(int id, String filter) {
-    if (filter.isEmpty) return true;
+  /// The id ranges of a filter of comma-separated hex ids and hex ranges,
+  /// e.g. "123, 200-2FF". Parts that are neither are left out.
+  static List<(int, int)> parseIdFilter(String filter) {
+    final out = <(int, int)>[];
     for (final part in filter.split(',')) {
-      final p = part.trim();
-      if (p.isEmpty) continue;
-      final dash = p.indexOf('-');
-      if (dash > 0) {
-        final lo = int.tryParse(p.substring(0, dash).trim(), radix: 16);
-        final hi = int.tryParse(p.substring(dash + 1).trim(), radix: 16);
-        if (lo != null && hi != null && id >= lo && id <= hi) return true;
-      } else {
-        if (int.tryParse(p, radix: 16) == id) return true;
+      final ends = part.split('-').map((e) => int.tryParse(e.trim(), radix: 16)).toList();
+      if (ends case [final int lo, final int hi] || [final int lo && final int hi]) {
+        out.add((lo, hi));
       }
+    }
+    return out;
+  }
+
+  /// Whether [filter] lets [id] through. Empty means everything.
+  static bool matchesIdFilter(int id, String filter) =>
+      filter.isEmpty || _inRanges(id, parseIdFilter(filter));
+
+  static bool _inRanges(int id, List<(int, int)> ranges) {
+    for (final (lo, hi) in ranges) {
+      if (id >= lo && id <= hi) return true;
     }
     return false;
   }
 
   /// Error frames have no id to filter on, and hiding them behind an id filter
   /// would hide exactly what the filter is usually being used to chase.
-  bool _passes(int id, bool extended) => matchesIdFilter(id, idFilter);
+  bool _passes(int id) => idFilter.isEmpty || _inRanges(id, _idRanges);
 
   /// Newest first, so the interesting end is at the top and no scroll
   /// management is needed.
@@ -410,7 +417,7 @@ class TraceModel extends ChangeNotifier {
     final out = <CanFrame>[];
     for (var i = _live.length - 1; i >= 0; i--) {
       final f = _live.elementAt(i); // O(1) on a ListQueue
-      if (f.isError || _passes(f.id, f.extended)) out.add(f);
+      if (f.isError || _passes(f.id)) out.add(f);
     }
     return out;
   }
@@ -442,7 +449,7 @@ class TraceModel extends ChangeNotifier {
   }
 
   List<TraceRow> get groupedRows {
-    final out = _rows.values.where((r) => _passes(r.id, r.extended)).toList();
+    final out = _rows.values.where((r) => _passes(r.id)).toList();
     final sign = sortAscending ? 1 : -1;
     out.sort((a, b) {
       final c = switch (sort) {
