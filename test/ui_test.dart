@@ -890,6 +890,49 @@ void main() {
     expect(bus.sent.last.data, [2, 0]);
   });
 
+  testWidgets('send dialog refuses a signal value that does not fit', (tester) async {
+    final state = await pumpApp(tester);
+    await tester.tap(find.text('Connect').first);
+    await tester.pumpAndSettle();
+    final bus = fake.buses.single;
+    state.model.loadDbc(0, parseDbc(File('example/demo.dbc').readAsStringSync()), 'demo.dbc');
+    await tester.tap(find.text('Send'));
+    await tester.pumpAndSettle();
+    await pick(tester, 'msg0', 'EngineData  (123)');
+    final coolant = find.widgetWithText(TextField, 'CoolantTemp [degC]');
+    await tester.enterText(coolant, '300'); // 8 bits from -40: 215 is the end
+    await tester.pump();
+    expect(find.text('-40 … 215'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Send'));
+    await tester.pumpAndSettle();
+    expect(find.text('CoolantTemp is out of range'), findsOneWidget);
+    expect(bus.sent, isEmpty);
+    await tester.enterText(coolant, '215');
+    await tester.pump();
+    expect(find.text('-40 … 215'), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'Send'));
+    await tester.pumpAndSettle();
+    expect(bus.sent.single.data[2], 255);
+  });
+
+  testWidgets('send dialog shows the signals of the selected multiplexer page', (tester) async {
+    final state = await pumpApp(tester);
+    await tester.tap(find.text('Connect').first);
+    await tester.pumpAndSettle();
+    state.model.loadDbc(0, parseDbc(File('example/demo.dbc').readAsStringSync()), 'demo.dbc');
+    await tester.tap(find.text('Send'));
+    await tester.pumpAndSettle();
+    await pick(tester, 'msg0', 'SensorMux  (200)');
+    expect(find.widgetWithText(TextField, 'ManifoldPressure [kPa]'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'BatteryVoltage [mV]'), findsNothing);
+    await tester.enterText(find.widgetWithText(TextField, 'Selector'), '1');
+    await tester.pump();
+    expect(find.widgetWithText(TextField, 'ManifoldPressure [kPa]'), findsNothing);
+    await tester.enterText(find.widgetWithText(TextField, 'BatteryVoltage [mV]'), '102');
+    await tester.pump();
+    expect(find.text('01 01 00 00 00 00 00 00'), findsOneWidget);
+  });
+
   testWidgets('CAN FD: pick a mode, connect, send, and read long payloads', (tester) async {
     final state = await pumpApp(tester);
     final TraceModel model = state.model;

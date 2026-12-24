@@ -90,6 +90,21 @@ void main() {
       expect(plot.add(0, e, sig(e, 'EngineSpeed'))!.format(812.5), '812.5 rpm');
     });
 
+    test('the readout keeps the resolution of the signal', () {
+      final m = parseDbc('BO_ 1 M: 8 E\n SG_ Odo : 0|32@1+ (0.1,0) [0|0] "km" X\n').messages.values.single;
+      final plot = SignalPlot();
+      final s = plot.add(0, m, m.signals.single)!;
+      expect(s.format(1234567.8), '1234567.8 km'); // six digits made it 1234570
+    });
+
+    test('frames too short for a signal are not sampled', () {
+      final plot = SignalPlot();
+      final m = msg('EngineData');
+      final s = plot.add(0, m, sig(m, 'CoolantTemp'))!;
+      plot.feed(at(0, 0x123, [1, 2]), m);
+      expect(s.isEmpty, isTrue);
+    });
+
     test('lookup: held value, nearest sample, range, out-of-order inserts', () {
       final plot = SignalPlot();
       final m = msg('EngineData');
@@ -163,6 +178,11 @@ void main() {
       expect(niceTicks(0.1, 0.35), [0.1, 0.15, 0.2, 0.25, 0.3, 0.35]);
       expect(niceTicks(5, 5), [5]);
       expect(niceTicks(double.nan, 1), isEmpty);
+    });
+
+    test('a range finer than a double can step ends', () {
+      // A 64-bit counter: neighbouring values are 128 apart up there.
+      expect(niceTicks(1e18, 1e18 + 256).length, lessThan(10));
     });
 
     test('number formatting drops float noise', () {

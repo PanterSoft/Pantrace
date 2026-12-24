@@ -107,6 +107,14 @@ void main() {
     session.dispose();
   });
 
+  test('a DBC saved by a Windows tool keeps its units', () {
+    // Latin-1, as Vector's editors write it: the degree sign is one byte.
+    session.loadDbc(0, 'win.dbc',
+        latin1.encode('BO_ 1 M: 8 E\n SG_ T : 0|8@1+ (1,0) [0|0] "\u00b0C" X\n'));
+    expect(session.model.dbcs[0]!.lookup(1, false)!.signals.single.unit, '\u00b0C');
+    session.dispose();
+  });
+
   group('remembered setup', () {
     late Directory dir;
     late File file;
