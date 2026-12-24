@@ -104,7 +104,8 @@ Future<Never> downloadAndInstall(String tag,
   // coverage:ignore-start replaces the running app and exits the process
   await beforeExit?.call();
   if (Platform.isWindows) {
-    // Inno Setup: silent, closes and relaunches us around the file swap.
+    // Inno Setup: silent; /RESTARTAPPLICATIONS makes installer.iss start the
+    // new version when it is done.
     await Process.start(file.path,
         ['/SILENT', '/CLOSEAPPLICATIONS', '/RESTARTAPPLICATIONS', '/NORESTART'],
         mode: ProcessStartMode.detached);

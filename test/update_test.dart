@@ -179,7 +179,7 @@ void main() {
   });
 
   test('the default launcher runs a real process', () async {
-    expect((await launch('true', [])).exitCode, 0);
+    expect((await launch(Platform.isWindows ? 'hostname' : 'true', [])).exitCode, 0);
   });
 
   testWidgets('the overflow menu offers a manual update check', (tester) async {
@@ -230,7 +230,7 @@ void main() {
     } finally {
       dir.deleteSync(recursive: true);
     }
-  });
+  }, skip: Platform.isWindows); // needs /bin/sh
 
   test('the install asset is one CI actually publishes', () {
     // Renaming a release asset would otherwise 404 only at install time.
