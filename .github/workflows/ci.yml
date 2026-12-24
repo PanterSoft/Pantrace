@@ -37,11 +37,12 @@ jobs:
       - if: runner.os != 'Windows'
         run: make test
       # Windows has no pty and no test build of libserialport: it runs the
-      # platform-neutral suites — log formats, trace model, transmit, DBC, UI.
+      # platform-neutral suites — log formats, trace model, transmit, DBC, UI, updater.
       - if: runner.os == 'Windows'
         run: >
           flutter test test/log_test.dart test/fd_test.dart test/transmit_test.dart test/trace_test.dart
           test/dbc_test.dart test/session_test.dart test/app_test.dart test/small_window_test.dart
+          test/update_test.dart
 
   # Every push to main releases. The version is the pubspec one while it has no
   # release yet (so a manual 1.1.0 is honoured), then the next patch. It is
