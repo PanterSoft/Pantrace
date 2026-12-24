@@ -349,7 +349,7 @@ class _TxListDialog extends StatelessWidget {
                           title: Text(
                               '${j.frame.extended ? 'x' : ''}${j.frame.idHex}  '
                               '[${j.frame.data.length}]${j.frame.fd ? ' ${j.frame.fdLabel}' : ''} '
-                              '${j.frame.dataHex}${j.frame.rtr ? '  RTR' : ''}',
+                              '${j.frame.rtr ? 'RTR' : j.frame.dataHex}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: _mono),

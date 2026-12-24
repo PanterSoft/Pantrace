@@ -23,17 +23,17 @@ final sample = <CanFrame>[
       timestamp: t0.add(const Duration(microseconds: 1500)),
       channel: 1,
       direction: FrameDirection.tx),
-  CanFrame(id: 0x7FF, rtr: true, data: b([]), timestamp: t0.add(const Duration(milliseconds: 3))),
+  CanFrame(id: 0x7FF, rtr: true, data: b([0, 0, 0, 0]), timestamp: t0.add(const Duration(milliseconds: 3))),
   CanFrame.error('bus off', timestamp: t0.add(const Duration(milliseconds: 4)), channel: 1),
   CanFrame(id: 0x001, data: b([]), timestamp: t0.add(const Duration(seconds: 2, microseconds: 7))),
 ];
 
 /// What survives a round trip: everything but the error text, which only
-/// CSV keeps, and (for CSV) the RTR flag.
+/// CSV keeps, and (for CSV) the RTR flag. A remote frame has a length only.
 String describe(CanFrame f, {bool keepRtr = true}) => f.isError
     ? 'ch${f.channel} error'
     : 'ch${f.channel} ${f.direction.name} ${f.extended ? 'x' : ''}${f.idHex}'
-        '${keepRtr && f.rtr ? ' rtr' : ''}${f.fd ? ' ${f.fdLabel.toLowerCase()}' : ''} [${f.dataHex}]';
+        '${keepRtr && f.rtr ? ' rtr ${f.dlc}' : '${f.fd ? ' ${f.fdLabel.toLowerCase()}' : ''} [${f.dataHex}]'}';
 
 void main() {
   group('LogFormat', () {
@@ -169,7 +169,8 @@ void main() {
         expect(describe(f[1]), 'ch1 rx x00000101 [01]');
         expect(describe(f[8]), 'ch0 rx x00000108 [08 08 08 08 08 08 08 08]');
         expect(describe(f[30]), 'ch0 rx x1ABCDEF0 [01 02]');
-        expect(describe(f[31]), 'ch1 rx x00000055 rtr []');
+        // Length 4, which python-can leaves out of its candump lines.
+        expect(describe(f[31]), 'ch1 rx x00000055 rtr ${name == 'py.log' ? 0 : 4}');
         expect(f[32].isError, isTrue);
         expect(f[32].timestamp.difference(f[0].timestamp).inMilliseconds, 700);
       });
@@ -190,7 +191,10 @@ void main() {
       expect(parseAscDate('Begin Triggerblock Sat Sep 26 12:05:01.5 am 2026'),
           DateTime(2026, 9, 26, 0, 5, 1, 500));
       expect(parseAscDate('date Sat Sep 26 14:30:00 2026'), DateTime(2026, 9, 26, 14, 30));
-      expect(parseAscDate('date Sa Mär 26 14:30:00 2026'), isNull); // localised
+      // A German CANoe writes German months.
+      expect(parseAscDate('date Sa Mär 26 14:30:00 2026'), DateTime(2026, 3, 26, 14, 30));
+      expect(parseAscDate('date Mit Dez 2 02:30:00.5 pm 2026'), DateTime(2026, 12, 2, 14, 30, 0, 500));
+      expect(parseAscDate('date Sat Xyz 26 14:30:00 2026'), isNull);
       expect(ascDate(DateTime(2026, 1, 5, 0, 7, 9, 3)), 'Mon Jan 05 12:07:09.003 am 2026');
     });
 
@@ -218,6 +222,18 @@ End TriggerBlock
     });
   });
 
+  test('relative ASC times also count from lines that are not frames', () {
+    const text = '''
+date Sat Sep 26 14:30:00.000 2026
+base hex  timestamps relative
+   0.500000 1  123             Rx   d 1 01
+   0.250000 1  Statistic: D 0 R 0 XD 0 XR 0 E 0 O 0 B 0.00%
+   0.250000 1  123             Rx   d 1 02
+''';
+    final log = decodeLog(LogFormat.asc, b(utf8.encode(text)));
+    expect(log.frames.last.timestamp, DateTime(2026, 9, 26, 14, 30, 1));
+  });
+
   group('TRC details', () {
     test('OLE dates round-trip', () {
       final t = DateTime(2026, 9, 26, 14, 30, 0, 123);
@@ -243,7 +259,7 @@ End TriggerBlock
       expect(log.frames.map(describe), [
         'ch0 rx 123 [00 11 22 33 44 55 66 77]',
         'ch0 tx x18FE6FFE [AA BB]',
-        'ch0 rx 100 rtr []',
+        'ch0 rx 100 rtr 4',
         'ch0 error',
       ]);
       expect(log.frames.first.timestamp,
@@ -274,7 +290,7 @@ not a frame
 ''';
       final log = decodeLog(LogFormat.candump, b(utf8.encode(text)));
       expect(log.frames.map(describe),
-          ['ch3 tx 123 [11 22]', 'ch0 rx 7FF rtr []', 'ch1 rx 100 fd brs [AA BB]', 'ch0 error']);
+          ['ch3 tx 123 [11 22]', 'ch0 rx 7FF rtr 4', 'ch1 rx 100 fd brs [AA BB]', 'ch0 error']);
       expect(log.frames.first.timestamp.microsecondsSinceEpoch, 1700000000500000);
       expect(log.skipped, 1);
     });

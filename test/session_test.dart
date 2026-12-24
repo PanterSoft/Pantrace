@@ -180,10 +180,14 @@ void main() {
       await until(() => session.channels[0].share == null);
       expect(session.channels[0].share, isNull);
       expect(session.tx.running, 0);
-      // The port is free again, so sharing after a reconnect gets the usual one.
+      // Sharing after a reconnect serves the new connection.
       await session.connect(0);
       await session.setShared(0, true);
-      expect(session.model.statusLog.last, contains('socket://127.0.0.1:20100'));
+      final c = await client();
+      c.write('t1231AA\r');
+      await until(() => stub.buses.last.sent.isNotEmpty);
+      expect(stub.buses.last.sent.length, 1);
+      c.destroy();
       session.dispose();
     });
   });

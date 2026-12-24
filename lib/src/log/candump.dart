@@ -81,7 +81,8 @@ DecodedLog readCandump(Uint8List bytes) {
     }
     if (!fd && payload.toUpperCase().startsWith('R')) {
       frames.add(CanFrame(
-          id: id & 0x1FFFFFFF, extended: extended, rtr: true, data: Uint8List(0),
+          id: id & 0x1FFFFFFF, extended: extended, rtr: true,
+          data: Uint8List((int.tryParse(payload.substring(1)) ?? 0).clamp(0, 8)),
           timestamp: t, direction: dir, channel: ch));
       continue;
     }

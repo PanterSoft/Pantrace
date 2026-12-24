@@ -49,7 +49,8 @@ void main() {
       final f = parseSlcan('r1238')!;
       expect(f.rtr, isTrue);
       expect(f.id, 0x123);
-      expect(f.data, isEmpty);
+      expect(f.dlc, 8); // the length it asks for
+      expect(encodeSlcan(f), 'r1238\r');
     });
 
     test('parses the optional timestamp suffix', () {

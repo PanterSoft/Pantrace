@@ -555,7 +555,11 @@ class _DataLine extends _Line {
 
 /// Rows that open: decodable ones, and ones whose payload is too long to
 /// read in one table cell.
-bool _expandable(TraceRow r, DbcMessage? msg) => msg != null || r.data.length > 8;
+bool _expandable(TraceRow r, DbcMessage? msg) =>
+    !r.rtr && (msg != null || r.data.length > 8);
+
+/// What a remote frame shows instead of data.
+final _rtrLabel = Text('RTR', style: _mono.copyWith(color: Colors.lightBlueAccent));
 
 class _GroupedTable extends StatelessWidget {
   final _TracerPageState state;
@@ -568,7 +572,7 @@ class _GroupedTable extends StatelessWidget {
     for (final r in model.groupedRows) {
       final msg = model.messageFor(r.channel, r.id, r.extended);
       lines.add(_MsgLine(r, msg));
-      if (state.expanded.contains(r.key)) {
+      if (state.expanded.contains(r.key) && !r.rtr) {
         if (msg != null) {
           for (final sig in msg.signalsFor(r.data)) {
             lines.add(_SigLine(r, sig));
@@ -662,7 +666,9 @@ class _GroupedTable extends StatelessWidget {
                         fontSize: 13,
                         color: msg == null ? Colors.grey : theme.colorScheme.primary))),
             Expanded(flex: 1, child: _lenText(r.data.length, fd: r.fd, brs: r.brs)),
-            Expanded(flex: 6, child: _HexData(r.data, changedMask: r.changedMask)),
+            Expanded(
+                flex: 6,
+                child: r.rtr ? _rtrLabel : _HexData(r.data, changedMask: r.changedMask)),
             Expanded(flex: 2, child: Text('${r.count}', style: _mono)),
             Expanded(
                 flex: 2,
@@ -871,7 +877,7 @@ class _LiveTable extends StatelessWidget {
                             Expanded(
                                 flex: 1,
                                 child: _lenText(f.data.length, fd: f.fd, brs: f.brs)),
-                            Expanded(flex: 6, child: _HexData(f.data)),
+                            Expanded(flex: 6, child: f.rtr ? _rtrLabel : _HexData(f.data)),
                           ],
                         ),
                       ),

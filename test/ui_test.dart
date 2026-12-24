@@ -566,6 +566,26 @@ void main() {
     expect(f.id, 0x123);
   });
 
+  testWidgets('a remote frame reads as one and has its own row', (tester) async {
+    final state = await pumpApp(tester);
+    final TraceModel model = state.model;
+    model.loadDbc(0, parseDbc(File('example/demo.dbc').readAsStringSync()), 'demo.dbc');
+    model.add(frame(0x123, [0xA0, 0x0F, 0x3C, 0, 0, 0, 0, 0]));
+    model.add(CanFrame(id: 0x123, rtr: true, data: Uint8List(8)));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('RTR'), findsOneWidget);
+    expect(model.groupedRows.map((r) => (r.rtr, r.count)), [(false, 1), (true, 1)]);
+    // Only the data row opens: a request has no signals to show.
+    await tester.tap(find.byTooltip('Expand all'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('20 degC'), findsOneWidget);
+    expect(find.text('-40 degC'), findsNothing);
+
+    model.setView(TraceView.live);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('RTR'), findsOneWidget);
+  });
+
   testWidgets('update flow: notice, install failure, download fallback', (tester) async {
     final launched = <String>[];
     final realLaunch = launch;

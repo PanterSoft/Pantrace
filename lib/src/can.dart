@@ -28,6 +28,9 @@ class CanFrame {
   final int id;
   final bool extended;
   final bool rtr;
+
+  /// The payload. A remote frame carries none, only the length it asks for:
+  /// its data is that many zeros.
   final Uint8List data;
 
   /// Host-side arrival time. Hardware timestamps, where a driver gives us one,

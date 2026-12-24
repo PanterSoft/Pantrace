@@ -612,7 +612,7 @@ DecodedLog readMf4(Uint8List bytes) {
       final dlc = val('DLC') ?? 0;
       if (kind == 1) {
         frames.add((seconds, frames.length,
-            CanFrame(id: id, extended: extended, rtr: true, data: Uint8List(0),
+            CanFrame(id: id, extended: extended, rtr: true, data: Uint8List(dlc.clamp(0, 8)),
                 timestamp: t, direction: dir, channel: channel)));
         continue;
       }

@@ -75,7 +75,7 @@ CanFrame? parseSlcan(String line, {bool timestamps = false}) {
   final len = dlcToLength(dlc, fd: fd);
 
   var pos = 2 + idLen;
-  final data = Uint8List(rtr ? 0 : len);
+  final data = Uint8List(len);
   if (!rtr) {
     if (line.length < pos + len * 2) return null;
     for (var i = 0; i < len; i++) {
