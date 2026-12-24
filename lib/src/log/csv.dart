@@ -114,6 +114,7 @@ DecodedLog _readEpochCsv(List<String> lines) {
     final ch = int.tryParse(at('BusChannel'));
     final id = int.tryParse(at('ID'), radix: 16);
     final fd = at('EDL') == '1';
+    final rtr = at('RTR') == '1';
     final hex = at('DataBytes');
     if (t == null || ch == null || id == null || hex.length.isOdd ||
         hex.length > (fd ? 128 : 16) || !RegExp(r'^[0-9A-Fa-f]*$').hasMatch(hex)) {
@@ -123,11 +124,12 @@ DecodedLog _readEpochCsv(List<String> lines) {
     frames.add(CanFrame(
       id: id,
       extended: at('IDE') == '1',
-      rtr: at('RTR') == '1',
+      rtr: rtr,
       fd: fd,
       brs: fd && at('BRS') == '1',
       esi: fd && at('ESI') == '1',
-      data: _bytes(hex),
+      // A remote frame has no payload, only the length it asks for.
+      data: rtr ? Uint8List((int.tryParse(at('DLC')) ?? 0).clamp(0, 8)) : _bytes(hex),
       timestamp: DateTime.fromMicrosecondsSinceEpoch(
           int.parse(t[1]!) * 1000000 + int.parse((t[2] ?? '').padRight(6, '0'))),
       direction: at('Dir') == '1' ? FrameDirection.tx : FrameDirection.rx,
