@@ -26,9 +26,11 @@ back. One Flutter codebase, no native plugin code.
   highlighting (the CANoe "fixed" trace); click a column header to sort, click
   again to flip
 - **Error frames** — shown in red in the live view, counted in the status bar
+- **Remote frames** — marked RTR, with a row of their own next to the message
+  they ask for
 - **Live view** — frame-by-frame log, newest first
 - **DBC decoding** — expand a message to see its signals inline, scaled, with
-  units, value tables and multiplexing resolved
+  units, value tables, IEEE floats and (extended) multiplexing resolved
 - **Graphics** — plot up to eight DBC signals over time (CANoe's Graphics
   window): one strip per signal with its own scale on a shared time axis, value
   tables and flags drawn as steps, a cursor that reads every signal at the same
@@ -38,12 +40,14 @@ back. One Flutter codebase, no native plugin code.
 - **Time modes** — click the live view's TIME header for absolute, relative to
   measurement start, or delta to the previous frame
 - **Send** — raw frames, 11/29-bit, RTR; or pick a DBC message and type
-  physical signal values (value-table names work too)
+  physical signal values (value-table names work too); a value the signal
+  cannot carry is refused
 - **Cyclic transmit** — give Send a cycle time and the frame repeats; the
   transmit list (⟳ in the toolbar) pauses, resumes and removes them
 - **Record** — streams every frame to disk, independent of pause, filter and
-  the view's buffer, as any of the formats below. MF4 recordings are flagged
-  unfinalised until stopped, so a crash still leaves a recoverable file
+  the view's buffer, as any of the formats below. Written to disk every second
+  and finished when you quit; MF4 recordings are flagged unfinalised until
+  then, so a crash still leaves a recoverable file
 - **Log files** — open a log into the trace (offline analysis), replay one onto
   the connected buses with its original timing (0.25×–10×, loop, channel
   mapping), or export the trace buffer
@@ -104,8 +108,9 @@ the status line says what to install.
 - **PCAN Windows/Linux** — install the PEAK driver package; it ships PCANBasic.
 - **PCAN macOS** — install [MacCAN PCBUSB](https://mac-can.github.io/), which
   exposes the PCANBasic API as `libPCBUSB.dylib`.
-- **Vector** — install the XL Driver Library and assign channels in *Vector
-  Hardware Config*; Pantrace lists application-channel indices 0-7.
+- **Vector** — install the XL Driver Library and assign the channels of the
+  application *Pantrace* in *Vector Hardware Config*; Pantrace lists channels
+  0-7. One without an assignment opens the driver's channel of that index.
 - **SocketCAN** — a down link is brought up with
   `ip link set canX up type can bitrate N`, which needs root: run it yourself
   first or start the app with `sudo`.
