@@ -71,6 +71,9 @@ abstract class LogWriter {
 
   void writeFrame(CanFrame f);
 
+  /// Puts every frame written so far on disk.
+  void flush() => sink.flush();
+
   /// Finishes the file (trailer, header patches) and closes the sink.
   Future<void> close() => sink.close();
 
@@ -163,5 +166,8 @@ class LogRecorder {
   int get bytes => _writer.sink.length;
 
   void write(CanFrame f) => _writer.write(f);
+
+  /// Called once a second, so a crash loses at most that much.
+  void flush() => _writer.flush();
   Future<void> stop() => _writer.close();
 }

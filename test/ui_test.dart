@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -684,6 +685,22 @@ void main() {
       expect(find.text('Recorded 3 frames to $path'), findsOneWidget);
       final log = decodeLog(LogFormat.blf, File(path).readAsBytesSync());
       expect(log.frames.map((f) => f.idHex), ['321', '322', '323']);
+    });
+
+    testWidgets('quitting the app finishes the recording and closes the bus', (tester) async {
+      final state = await pumpApp(tester);
+      await tester.tap(find.text('Connect').first);
+      await tester.pumpAndSettle();
+      final path = '${dir.path}/quit.mf4';
+      state.model.startRecording(path);
+      fake.buses.single.inject(frame(0x321, [1, 2]));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final answer = await tester.binding.handleRequestAppExit();
+      expect(answer, AppExitResponse.exit);
+      final log = decodeLog(LogFormat.mf4, File(path).readAsBytesSync());
+      expect(log.frames.map((f) => f.idHex), ['321']);
+      expect(fake.buses.single.isOpen, isFalse);
     });
 
     testWidgets('open a log into the trace, and the ways that fails', (tester) async {

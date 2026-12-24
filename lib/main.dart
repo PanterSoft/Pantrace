@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' show AppExitResponse;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -106,9 +107,17 @@ class _TracerPageState extends State<TracerPage> {
     }
   }
 
+  /// Quitting does not dispose the widgets, so this is where a running
+  /// recording is finished.
+  late final _lifecycle = AppLifecycleListener(onExitRequested: () async {
+    await session.shutdown();
+    return AppExitResponse.exit;
+  });
+
   @override
   void initState() {
     super.initState();
+    _lifecycle;
     session.restore();
     session.addListener(() => setState(() {}));
     session.refreshDevices();
@@ -156,7 +165,8 @@ class _TracerPageState extends State<TracerPage> {
       ),
     ));
     try {
-      await downloadAndInstall(tag, onProgress: (v) => progress.value = v);
+      await downloadAndInstall(tag,
+          onProgress: (v) => progress.value = v, beforeExit: session.shutdown);
     } catch (e) {
       if (!mounted) return;
       Navigator.of(context).pop();
@@ -170,6 +180,7 @@ class _TracerPageState extends State<TracerPage> {
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     session.dispose();
     super.dispose();
   }
@@ -229,8 +240,12 @@ class _TracerPageState extends State<TracerPage> {
   }
 
   Future<void> _stopRecording() async {
-    final r = await model.stopRecording();
-    if (r != null) _toast('Recorded ${r.frames} frames to ${r.path}');
+    try {
+      final r = await model.stopRecording();
+      if (r != null) _toast('Recorded ${r.frames} frames to ${r.path}');
+    } catch (e) {
+      _toast('The recording could not be finished: $e');
+    }
   }
 
   /// Picks and decodes a log file; null when cancelled or unreadable.

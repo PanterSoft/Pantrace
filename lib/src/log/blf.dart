@@ -179,6 +179,13 @@ class BlfWriter extends LogWriter {
     _uncompressed += _objBaseSize + _containerHeaderSize + raw.length;
   }
 
+  /// Closes the container early, so its frames reach the disk.
+  @override
+  void flush() {
+    _flush();
+    super.flush();
+  }
+
   @override
   Future<void> close() async {
     _flush();

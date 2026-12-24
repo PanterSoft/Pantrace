@@ -168,6 +168,36 @@ void main() {
     expect(shellQuote("it's a path"), r"'it'\''s a path'");
   });
 
+  test('a failed macOS update leaves the installed app in place', () async {
+    final dir = Directory.systemTemp.createTempSync("pantrace it's");
+    final app = '${dir.path}/Pantrace.app';
+    File version(String at) => File('$at/version');
+    void tool(String name, String body) {
+      File('${dir.path}/$name').writeAsStringSync('#!/bin/sh\n$body\n');
+      Process.runSync('chmod', ['+x', '${dir.path}/$name']);
+    }
+
+    version(app)
+      ..createSync(recursive: true)
+      ..writeAsStringSync('old');
+    tool('open', 'exit 0');
+    Future<void> swap() => Process.run('/bin/sh', ['-c', swapScript('${dir.path}/x.dmg', app)],
+        environment: {'PATH': '${dir.path}:/usr/bin:/bin'});
+    try {
+      // An image that mounts but does not hold the app.
+      tool('hdiutil', 'exit 0');
+      await swap();
+      expect(version(app).readAsStringSync(), 'old');
+
+      tool('hdiutil', r'[ "$1" = attach ] && mkdir "$6/Pantrace.app" && printf new > "$6/Pantrace.app/version"');
+      await swap();
+      expect(version(app).readAsStringSync(), 'new');
+      expect(Directory('$app.new').existsSync(), isFalse);
+    } finally {
+      dir.deleteSync(recursive: true);
+    }
+  });
+
   test('the install asset is one CI actually publishes', () {
     // Renaming a release asset would otherwise 404 only at install time.
     final ci = File('.github/workflows/ci.yml').readAsStringSync();

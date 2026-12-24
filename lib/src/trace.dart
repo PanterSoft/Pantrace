@@ -89,6 +89,7 @@ class TraceModel extends ChangeNotifier {
   /// Set while frames are being logged to disk. Recording sees every frame,
   /// whatever the pause state or view filter.
   LogRecorder? recorder;
+  final _sinceFlush = Stopwatch()..start();
 
   TraceSort sort = TraceSort.id;
   bool sortAscending = true;
@@ -114,6 +115,10 @@ class TraceModel extends ChangeNotifier {
   }
 
   void _tick(Timer _) {
+    if (_sinceFlush.elapsedMilliseconds >= 1000) {
+      _sinceFlush.reset();
+      _record((r) => r.flush());
+    }
     framesPerSecond = _framesSinceTick * 20.0;
     for (var c = 0; c < channels; c++) {
       final br = bitrates[c];
@@ -152,17 +157,23 @@ class TraceModel extends ChangeNotifier {
     return fdArbitrationBits(f) + fdDataBits(f) * bitrate / dataBitrate;
   }
 
-  void add(CanFrame frame) {
+  /// Runs [action] on the running recording, if any.
+  void _record(void Function(LogRecorder) action) {
     final r = recorder;
-    if (r != null) {
-      try {
-        r.write(frame);
-      } catch (e) {
-        // Disk full, drive unplugged: stop logging, keep tracing.
-        recorder = null;
-        addStatus('recording to ${r.path} stopped: $e');
-      }
+    if (r == null) return;
+    try {
+      action(r);
+    } catch (e) {
+      // Disk full, drive unplugged: stop logging, keep tracing. What did get
+      // written is still worth a proper file end.
+      recorder = null;
+      r.stop().ignore();
+      addStatus('recording to ${r.path} stopped: $e');
     }
+  }
+
+  void add(CanFrame frame) {
+    _record((r) => r.write(frame));
     // Error frames carry no payload, so they are counted on their own and kept
     // out of the rate and bus-load figures and out of the grouped view.
     if (!frame.isError) {
@@ -274,18 +285,26 @@ class TraceModel extends ChangeNotifier {
   }
 
   /// Starts logging every frame to [path]; the format follows the extension.
+  /// A recording already running is finished first.
   void startRecording(String path, {LogFormat format = LogFormat.blf}) {
+    stopRecording().ignore(); // reports its own outcome in the status log
     recorder = LogRecorder.start(path, format: format);
     addStatus('recording to $path (${recorder!.format.label})');
     notifyListeners();
   }
 
-  /// Finishes the log file. Returns the recorder that was running, if any.
+  /// Finishes the log file. Returns the recorder that was running, if any;
+  /// throws when the end of the file could not be written.
   Future<LogRecorder?> stopRecording() async {
     final r = recorder;
     if (r == null) return null;
     recorder = null;
-    await r.stop();
+    try {
+      await r.stop();
+    } catch (e) {
+      addStatus('recording to ${r.path} could not be finished: $e');
+      rethrow;
+    }
     addStatus('recorded ${r.frames} frames to ${r.path}');
     notifyListeners();
     return r;

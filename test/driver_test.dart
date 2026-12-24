@@ -19,7 +19,13 @@ CanFrame frame(int id, List<int> data, {bool extended = false}) =>
     CanFrame(id: id, data: Uint8List.fromList(data), extended: extended);
 
 /// Let the 1 ms poll timers run a few times.
-Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 20));
+/// Many short waits, not one long one: on a busy machine a single delay can be
+/// over before the 1 ms poll timers had their turn.
+Future<void> settle() async {
+  for (var i = 0; i < 20; i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+  }
+}
 
 void main() {
   _canCoreTests();
