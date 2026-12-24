@@ -41,8 +41,9 @@ String slcanReply(String line, void Function(CanFrame) send) {
 
 class _Client {
   final void Function(List<int>) write;
+  final void Function()? close;
   String buffer = '';
-  _Client(this.write);
+  _Client(this.write, [this.close]);
 }
 
 class CanShare {
@@ -50,6 +51,10 @@ class CanShare {
 
   /// Called for every frame a client transmits, so the trace shows it too.
   final void Function(CanFrame) onClientSent;
+
+  /// Called when the bus did not take a client's frame. SLCAN has already
+  /// acknowledged it by then, so this is the only place it can show up.
+  final void Function(Object error)? onRefused;
 
   /// Buses that echo transmissions (the virtual one) already put client frames
   /// on the frames stream, so relaying them again would duplicate them.
@@ -60,7 +65,8 @@ class CanShare {
   StreamSubscription<CanFrame>? _busSub;
   Pty? _pty;
 
-  CanShare(this.bus, {required this.onClientSent, this.busEchoes = false});
+  CanShare(this.bus,
+      {required this.onClientSent, this.onRefused, this.busEchoes = false});
 
   /// Starts the endpoints and returns a human-readable list of them.
   Future<List<String>> start() async {
@@ -94,7 +100,7 @@ class CanShare {
     s.setOption(SocketOption.tcpNoDelay, true);
     // ponytail: a client that stops reading grows its socket buffer without
     // bound. Drop slow clients if that ever shows up on a saturated bus.
-    final c = _Client(s.add);
+    final c = _Client(s.add, s.destroy);
     _clients.add(c);
     void drop() {
       _clients.remove(c);
@@ -105,17 +111,27 @@ class CanShare {
   }
 
   void _onBytes(_Client from, List<int> bytes) {
+    if (!_clients.contains(from)) return; // sharing has ended
     from.buffer += String.fromCharCodes(bytes);
     final (lines, rest) = splitSlcanLines(from.buffer);
-    from.buffer = rest;
+    // The longest command is a 64-byte FD frame; this is no SLCAN client.
+    from.buffer = rest.length > 256 ? '' : rest;
     for (final line in lines) {
-      from.write(slcanReply(line.trim(), (f) {
-        bus.send(f).catchError((Object _) {});
-        if (busEchoes) return;
-        relay(f, except: from);
-        onClientSent(f);
-      }).codeUnits);
+      from.write(slcanReply(line.trim(), (f) => _transmit(from, f)).codeUnits);
     }
+  }
+
+  /// Only what the bus took is shown to the others and to the trace.
+  Future<void> _transmit(_Client from, CanFrame f) async {
+    try {
+      await bus.send(f);
+    } catch (e) {
+      onRefused?.call(e);
+      return;
+    }
+    if (busEchoes) return;
+    relay(f, except: from);
+    onClientSent(f);
   }
 
   /// Adds a client whose write always throws, to test that relay() drops a
@@ -142,6 +158,12 @@ class CanShare {
     await _busSub?.cancel();
     await _server?.close();
     _pty?.close();
+    // Closing the server keeps accepted connections open, and through one of
+    // those a client could go on transmitting.
+    final clients = _clients.toList();
     _clients.clear();
+    for (final c in clients) {
+      c.close?.call();
+    }
   }
 }
