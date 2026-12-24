@@ -36,6 +36,7 @@ void main() {
     final tx = <Uint8List>[];
     var initResult = 0, writeResult = 0, readError = 0;
     var uninitCalls = 0;
+    final params = <(int, int)>[];
     // Channel condition per handle for discover().
     final conditions = <int, int>{};
 
@@ -47,7 +48,12 @@ void main() {
       readError = 0;
       uninitCalls = 0;
       conditions.clear();
+      params.clear();
       pcanDriver = PcanDriver(
+        setValue: (ch, param, buf, len) {
+          params.add((param, buf.cast<Uint32>().value));
+          return 0x4000; // PCBUSB does not know it; must not matter
+        },
         init: (ch, baud, hw, io, irq) => initResult,
         uninit: (ch) {
           uninitCalls++;
@@ -102,6 +108,7 @@ void main() {
 
       await bus.open('81', 500000);
       expect(bus.isOpen, isTrue);
+      expect(params, [(0x20, 1)]); // PCAN_ALLOW_ERROR_FRAMES on
 
       rx.add(encodePcanMsg(frame(0x123, [1, 2, 3])));
       rx.add(encodePcanMsg(frame(0x18FE6FFE, [9], extended: true)));
@@ -131,6 +138,35 @@ void main() {
 
       // Reconnect reuses the same bus object without a late-init error.
       await bus.open('81', 500000);
+      expect(bus.isOpen, isTrue);
+      await bus.close();
+    });
+
+    test('an unplugged adapter closes the bus instead of repeating the last frame', () async {
+      final bus = PcanBus();
+      final got = <CanFrame>[];
+      final status = <String>[];
+      bus.frames.listen(got.add);
+      bus.status.listen(status.add);
+      await bus.open('81', 500000);
+      rx.add(encodePcanMsg(frame(0x123, [1])));
+      await settle();
+      readError = 0x1400; // PCAN_ERROR_ILLHW, with the old message still in the buffer
+      await settle();
+      expect(got.length, 1);
+      expect(status, ['fake error 1400']);
+      expect(bus.isOpen, isFalse);
+      expect(uninitCalls, 1);
+    });
+
+    test('bus state codes come with a frame and do not stop reception', () async {
+      final bus = PcanBus();
+      final got = <CanFrame>[];
+      bus.frames.listen(got.add);
+      await bus.open('81', 500000);
+      readError = 0x40008; // BUSPASSIVE | BUSHEAVY
+      await settle();
+      expect(got, isNotEmpty);
       expect(bus.isOpen, isTrue);
       await bus.close();
     });
@@ -195,6 +231,7 @@ void main() {
     var transmitResult = 0, receiveError = 0;
     var initAccess = true;
     final calls = <String>[];
+    late XlDriver fake;
     late Pointer<Utf8> errText;
 
     setUpAll(() => errText = 'fake xl error'.toNativeUtf8());
@@ -220,7 +257,7 @@ void main() {
       openPortResult = activateResult = bitrateResult = 0;
       transmitResult = receiveError = 0;
       initAccess = true;
-      xlDriver = XlDriver(
+      xlDriver = fake = XlDriver(
         openDriver: () => 0,
         closeDriver: () => 0,
         openPort: (port, name, mask, perm, rx, ver, bus) {
@@ -311,6 +348,70 @@ void main() {
       await bus.close();
     });
 
+    test('a receipt for our own frame is not a second frame', () async {
+      final bus = VectorBus();
+      final got = <CanFrame>[];
+      bus.frames.listen(got.add);
+      await bus.open('0', 500000);
+      await bus.send(frame(0x10, [1])); // whoever sends traces it
+      rx.add(event(frame(0x10, [1]), flags: 0x40));
+      // The same frame again, from CANoe on the same channel, is news.
+      rx.add(event(frame(0x10, [1]), flags: 0x40));
+      await settle();
+      expect(got.map((f) => '$f'), ['010 [1] 01']);
+      await bus.close();
+    });
+
+    test('opens the hardware Vector Hardware Config assigned to the channel', () async {
+      final d = fake;
+      var assigned = 0, index = 5;
+      xlDriver = XlDriver(
+        openDriver: d.openDriver, closeDriver: d.closeDriver, openPort: d.openPort,
+        setBitrate: d.setBitrate, activate: d.activate, deactivate: d.deactivate,
+        closePort: d.closePort, receive: d.receive, transmit: d.transmit, errString: d.errString,
+        getApplConfig: (app, ch, type, hw, hwCh, bus) {
+          expect((app.toDartString(), ch, bus), ('Pantrace', 1, 1));
+          type.value = 55; // XL_HWTYPE_VN1610
+          hw.value = 0;
+          hwCh.value = 1;
+          return assigned;
+        },
+        getChannelIndex: (type, hw, ch) {
+          expect((type, hw, ch), (55, 0, 1));
+          return index;
+        },
+      );
+      Future<String> opened() async {
+        calls.clear();
+        final bus = VectorBus();
+        await bus.open('1', 500000);
+        await bus.close();
+        return calls.first;
+      }
+
+      expect(await opened(), 'openPort Pantrace ${1 << 5}');
+      index = -1; // assigned, but unplugged
+      expect(await opened(), 'openPort Pantrace ${1 << 1}');
+      assigned = 1; // not in Vector Hardware Config at all
+      expect(await opened(), 'openPort Pantrace ${1 << 1}');
+    });
+
+    test('a lasting driver error is reported once', () async {
+      final bus = VectorBus();
+      final status = <String>[];
+      bus.status.listen(status.add);
+      await bus.open('0', 500000);
+      receiveError = 99;
+      await settle();
+      expect(status, ['fake xl error']);
+      receiveError = 0;
+      await settle();
+      receiveError = 99;
+      await settle();
+      expect(status.length, 2);
+      await bus.close();
+    });
+
     test('warns when it has no init access or the bitrate is refused', () async {
       final status = <String>[];
       var bus = VectorBus()..status.listen(status.add);
@@ -387,6 +488,7 @@ void main() {
     final tx = <Uint8List>[];
     var socketResult = 5, ioctlResult = 0, bindResult = 0, writeResult = 16;
     var closed = 0;
+    final options = <(int, int, int)>[];
     late String ip;
 
     setUpAll(() {
@@ -409,7 +511,12 @@ void main() {
       File('$scratch/ip.state').writeAsStringSync('state DOWN');
       File('$scratch/ip.rc').writeAsStringSync('0');
       File('$scratch/ip.log').writeAsStringSync('');
+      options.clear();
       libc = Libc(
+        setsockopt: (fd, level, name, val, len) {
+          options.add((level, name, val.cast<Uint32>().value));
+          return 0;
+        },
         socket: (d, t, p) => socketResult,
         bind: (fd, addr, len) => bindResult,
         ioctl: (fd, req, arg) {
@@ -449,6 +556,7 @@ void main() {
       await bus.open('can0', 250000);
       expect(bus.isOpen, isTrue);
       expect(ipLog(), contains('link set can0 up type can bitrate 250000'));
+      expect(options, [(101, 2, 0x1FFFFFFF)]); // CAN_RAW_ERR_FILTER, all classes
 
       rx.add(encodeCanFrame(frame(0x123, [1, 2, 3])));
       rx.add(encodeCanFrame(frame(0x18FE6FFE, [9], extended: true)));
@@ -473,6 +581,28 @@ void main() {
 
       await bus.open('can0', 250000);
       await bus.close();
+    });
+
+    test('an interface that disappears closes the bus', () async {
+      final net = Directory('$scratch/net')..createSync();
+      final can0 = Directory('${net.path}/can0')..createSync();
+      final real = SocketCanBackend.sysClassNet;
+      SocketCanBackend.sysClassNet = net.path;
+      try {
+        final bus = SocketCanBus();
+        final status = <String>[];
+        bus.status.listen(status.add);
+        await bus.open('can0', 250000);
+        can0.deleteSync(); // the USB adapter is pulled
+        for (var i = 0; i < 300 && bus.isOpen; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        await settle();
+        expect(bus.isOpen, isFalse);
+        expect(status, ['can0 is gone']);
+      } finally {
+        SocketCanBackend.sysClassNet = real;
+      }
     });
 
     test('leaves an interface that is already up alone', () async {

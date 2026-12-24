@@ -1,6 +1,7 @@
 // Vector hardware (VN1610, VN1630, CANcaseXL, VN8900 ...) via the XL Driver
 // Library. Windows only — Vector ships vxlapi64.dll with the XL driver.
 import 'dart:async';
+import 'dart:collection';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
@@ -209,6 +210,12 @@ typedef _FdConfC = Int16 Function(Int32, Uint64, Pointer<Uint8>);
 typedef XlFdConf = int Function(int, int, Pointer<Uint8>);
 typedef _TransmitExC = Int16 Function(Int32, Uint64, Uint32, Pointer<Uint32>, Pointer<Uint8>);
 typedef XlTransmitEx = int Function(int, int, int, Pointer<Uint32>, Pointer<Uint8>);
+typedef _ApplConfigC = Int16 Function(
+    Pointer<Utf8>, Uint32, Pointer<Uint32>, Pointer<Uint32>, Pointer<Uint32>, Uint32);
+typedef XlApplConfig = int Function(
+    Pointer<Utf8>, int, Pointer<Uint32>, Pointer<Uint32>, Pointer<Uint32>, int);
+typedef _ChannelIndexC = Int32 Function(Int32, Int32, Int32);
+typedef XlChannelIndex = int Function(int, int, int);
 typedef _CanReceiveC = Int16 Function(Int32, Pointer<Uint8>);
 typedef XlCanReceive = int Function(int, Pointer<Uint8>);
 
@@ -231,7 +238,13 @@ class XlDriver {
   final XlTransmitEx? canTransmitEx;
   final XlCanReceive? canReceive;
 
+  /// Look up what *Vector Hardware Config* assigned to an application channel.
+  final XlApplConfig? getApplConfig;
+  final XlChannelIndex? getChannelIndex;
+
   XlDriver({
+    this.getApplConfig,
+    this.getChannelIndex,
     this.canFdSetConfiguration,
     this.canTransmitEx,
     this.canReceive,
@@ -266,7 +279,11 @@ class XlDriver {
         canTransmitEx = _optional(
             () => lib.lookupFunction<_TransmitExC, XlTransmitEx>('xlCanTransmitEx')),
         canReceive = _optional(
-            () => lib.lookupFunction<_CanReceiveC, XlCanReceive>('xlCanReceive'));
+            () => lib.lookupFunction<_CanReceiveC, XlCanReceive>('xlCanReceive')),
+        getApplConfig = _optional(
+            () => lib.lookupFunction<_ApplConfigC, XlApplConfig>('xlGetApplConfig')),
+        getChannelIndex = _optional(
+            () => lib.lookupFunction<_ChannelIndexC, XlChannelIndex>('xlGetChannelIndex'));
 
   static T? _optional<T>(T Function() lookup) {
     try {
@@ -321,11 +338,33 @@ String _xlError(int status) {
   }
 }
 
+/// The driver-wide index of the hardware behind Pantrace's [appChannel], or
+/// [appChannel] itself while nothing is assigned to it.
+int _channelIndex(XlDriver x, int appChannel) {
+  final config = x.getApplConfig, index = x.getChannelIndex;
+  if (config == null || index == null) return appChannel;
+  final name = 'Pantrace'.toNativeUtf8();
+  final hw = calloc<Uint32>(3); // type, index, channel
+  try {
+    if (config(name, appChannel, hw, hw + 1, hw + 2, _busTypeCan) != _xlSuccess) return appChannel;
+    final i = index(hw[0], hw[1], hw[2]);
+    return i < 0 ? appChannel : i; // -1: assigned, but not plugged in
+  } finally {
+    calloc.free(name);
+    calloc.free(hw);
+  }
+}
+
 class VectorBus implements CanBus {
   int _port = -1;
   bool _canFd = false;
   int _mask = 0;
   Timer? _poll;
+  int _lastError = _xlSuccess;
+
+  /// Frames sent and not yet confirmed. The driver hands back a receipt for
+  /// each, but whoever sent a frame has traced it already.
+  final _unconfirmed = ListQueue<CanFrame>();
   final _frames = StreamController<CanFrame>.broadcast();
   final _status = StreamController<String>.broadcast();
   late Pointer<Uint8> _evBuf;
@@ -348,7 +387,7 @@ class VectorBus implements CanBus {
     }
     final fdConf = _canFd ? encodeXlCanFdConf(bitrate, dataBitrate!) : null;
 
-    final channelIndex = int.parse(address);
+    final channelIndex = _channelIndex(x, int.parse(address));
     _mask = 1 << channelIndex;
 
     final portPtr = calloc<Int32>();
@@ -408,20 +447,38 @@ class VectorBus implements CanBus {
       final r = _canFd
           ? x.canReceive!(_port, _evBuf)
           : x.receive(_port, _count, _evBuf);
-      if (r == _xlErrQueueEmpty) return;
+      if (r == _xlErrQueueEmpty) {
+        _lastError = _xlSuccess;
+        return;
+      }
       if (r != _xlSuccess) {
-        _status.add(_xlError(r));
+        // Polled every millisecond: say it once, not a thousand times a second.
+        if (r != _lastError) _status.add(_xlError(r));
+        _lastError = r;
         return;
       }
       final decoded = _canFd
           ? decodeXlCanRxEvent(Uint8List.fromList(_evBuf.asTypedList(xlCanRxEventSize)))
           : decodeXlEvent(Uint8List.fromList(_evBuf.asTypedList(xlEventSize)));
-      if (decoded.frame != null) _frames.add(decoded.frame!);
+      final f = decoded.frame;
+      if (f != null && !_isReceipt(f)) _frames.add(f);
       if (decoded.status != null) {
         _status.add(decoded.status!);
         if (decoded.isError) _frames.add(CanFrame.error(decoded.status!));
       }
     }
+  }
+
+  /// Transmissions of other applications on this channel can be flagged the
+  /// same way, so only a frame that was sent here counts.
+  bool _isReceipt(CanFrame f) {
+    if (f.direction != FrameDirection.tx) return false;
+    for (final s in _unconfirmed) {
+      if (s.id == f.id && s.extended == f.extended && s.rtr == f.rtr && s.dataHex == f.dataHex) {
+        return _unconfirmed.remove(s);
+      }
+    }
+    return false;
   }
 
   @override
@@ -438,6 +495,8 @@ class VectorBus implements CanBus {
           ? x.canTransmitEx!(_port, _mask, 1, n, buf)
           : x.transmit(_port, _mask, n, buf);
       if (r != _xlSuccess) throw CanBusException(_xlError(r));
+      _unconfirmed.add(frame);
+      if (_unconfirmed.length > 256) _unconfirmed.removeFirst(); // receipts are off
     } finally {
       calloc.free(buf);
       calloc.free(n);
@@ -456,6 +515,7 @@ class VectorBus implements CanBus {
       calloc.free(_count);
     }
     _port = -1;
+    _unconfirmed.clear();
   }
 }
 

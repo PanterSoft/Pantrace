@@ -140,7 +140,14 @@ Map<int, String> pcanCandidateChannels() {
 // ---------------------------------------------------------------------------
 
 const _errOk = 0x00000, _errQrcvEmpty = 0x00020, _errCaution = 0x2000000;
-const _paramChannelCondition = 0x07;
+/// Codes CAN_Read returns along with a valid message: overruns, full transmit
+/// buffers and the bus states light, heavy, passive and off.
+const _errWithMessage = 0x400DF;
+
+/// No driver, invalid handle (ILLHW, ILLNET, ILLCLIENT), not initialised: the
+/// adapter is gone and will not come back under this handle.
+const _errGone = 0x200 | 0x1C00 | 0x4000000;
+const _paramChannelCondition = 0x07, _paramAllowErrorFrames = 0x20;
 // PCAN_CHANNEL_AVAILABLE 1, _OCCUPIED 2, _PCANVIEW 3. Occupied channels are
 // still joinable: the PCAN driver shares a channel between client applications.
 const _channelUnavailable = 0x00;
@@ -177,7 +184,11 @@ class PcanDriver {
   final PcanReadFd? readFd;
   final PcanWrite? writeFd;
 
+  /// CAN_SetValue, which has the same signature as CAN_GetValue.
+  final PcanGetValue? setValue;
+
   PcanDriver({
+    this.setValue,
     this.initFd,
     this.readFd,
     this.writeFd,
@@ -198,7 +209,9 @@ class PcanDriver {
         errText = lib.lookupFunction<_ErrTextC, PcanErrText>('CAN_GetErrorText'),
         initFd = _optional(() => lib.lookupFunction<_InitFdC, PcanInitFd>('CAN_InitializeFD')),
         readFd = _optional(() => lib.lookupFunction<_ReadFdC, PcanReadFd>('CAN_ReadFD')),
-        writeFd = _optional(() => lib.lookupFunction<_WriteC, PcanWrite>('CAN_WriteFD'));
+        writeFd = _optional(() => lib.lookupFunction<_WriteC, PcanWrite>('CAN_WriteFD')),
+        setValue =
+            _optional(() => lib.lookupFunction<_GetValueC, PcanGetValue>('CAN_SetValue'));
 
   static T? _optional<T>(T Function() lookup) {
     try {
@@ -307,6 +320,10 @@ class PcanBus implements CanBus {
     _canFd = dataBitrate != null;
     _msgBuf = calloc<Uint8>(pcanMsgFdSize);
     _tsBuf = calloc<Uint8>(8);
+    // Error frames are off by default. Not every driver has them (PCBUSB on
+    // macOS does not), and tracing works without, so a refusal is fine.
+    _tsBuf[0] = 1; // PCAN_PARAMETER_ON
+    p.setValue?.call(channel, _paramAllowErrorFrames, _tsBuf, 4);
     // ponytail: polled drain, same tradeoff as SocketCAN. PCANBasic can signal
     // an event handle instead — swap to that if you saturate a 1 Mbit bus.
     _poll = Timer.periodic(const Duration(milliseconds: 1), (_) => _drain());
@@ -320,14 +337,15 @@ class PcanBus implements CanBus {
           ? p.readFd!(_channel, _msgBuf, _tsBuf.cast<Uint64>())
           : p.read(_channel, _msgBuf, _tsBuf);
       if (r & _errQrcvEmpty != 0) return;
-      // Any other code (queue overrun, bus light/heavy) still delivers a valid
-      // message. Bailing out here throttled the drain to one frame per tick,
-      // so the queue never recovered and the tracer looked hung.
-      if (r != _errOk && r != _lastReadError) {
-        _lastReadError = r;
-        _status.add(_errorText(r));
-      } else if (r == _errOk) {
-        _lastReadError = _errOk;
+      if (r != _errOk && r != _lastReadError) _status.add(_errorText(r));
+      _lastReadError = r;
+      // Bus states still deliver a valid message. Bailing out on them throttled
+      // the drain to one frame per tick, so the queue never recovered and the
+      // tracer looked hung. After any other error the buffer holds the previous
+      // message.
+      if (r & ~_errWithMessage != 0) {
+        if (r & _errGone != 0) close();
+        return;
       }
       final CanFrame? frame;
       final raw = Uint8List.fromList(
