@@ -350,9 +350,11 @@ class Session extends ChangeNotifier {
 
   // --- databases -------------------------------------------------------------
 
-  /// CANoe's offline mode: a recorded log goes into the trace views. Returns
-  /// how many frames were loaded.
+  /// CANoe's offline mode: a recorded log goes into the trace views, in place
+  /// of what is there unless a bus is still adding to it. Returns how many
+  /// frames were loaded.
   int openLog(String name, DecodedLog log) {
+    if (!anyConnected) model.clear();
     final dropped = model.addOffline(log.frames);
     final loaded = log.frames.length - dropped;
     final notes = [

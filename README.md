@@ -48,7 +48,8 @@ back. One Flutter codebase, no native plugin code.
   the view's buffer, as any of the formats below. Written to disk every second
   and finished when you quit; MF4 recordings are flagged unfinalised until
   then, so a crash still leaves a recoverable file
-- **Log files** — open a log into the trace (offline analysis), replay one onto
+- **Log files** — open a log into the trace (offline analysis; it replaces the
+  trace unless a bus is connected, then it is added), replay one onto
   the connected buses with its original timing (0.25×–10×, loop, channel
   mapping), or export the trace buffer
 - **Statistics** — frames/s and per-channel bus load
