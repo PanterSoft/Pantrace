@@ -29,8 +29,8 @@ jobs:
     defaults:
       run: { shell: bash }
     steps:
-      - uses: actions/checkout@v7
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with: { channel: stable, flutter-version: "${{ env.FLUTTER_VERSION }}", cache: true }
       - run: flutter pub get && flutter analyze
       # Linux and macOS run everything, SLCAN over a real pseudo-terminal included.
@@ -55,7 +55,7 @@ jobs:
     outputs:
       version: ${{ steps.pick.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: pick
         env:
           GH_TOKEN: ${{ github.token }}
@@ -98,9 +98,9 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: matrix.arch != 'arm64'
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with: { channel: stable, flutter-version: "${{ env.FLUTTER_VERSION }}", cache: true }
       # flutter-action installs x64 SDK archives only; on Arm hosts take the
       # SDK from git, which fetches the matching native engine on first run.
@@ -145,7 +145,7 @@ jobs:
           lipo -archs "$APP/Contents/MacOS/Pantrace"   # expect: x86_64 arm64
           mkdir dmg && cp -R "$APP" dmg/ && ln -s /Applications dmg/Applications
           hdiutil create -volname Pantrace -srcfolder dmg -ov -format UDZO Pantrace-macos.dmg
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Pantrace-${{ matrix.target }}-${{ matrix.arch }}
           path: Pantrace-*
@@ -157,7 +157,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { merge-multiple: true }
       - run: sha256sum Pantrace-* | tee SHA256SUMS
       # Tags the bumped main, so v<tag> contains the pubspec that says <tag>.
