@@ -158,6 +158,45 @@ void main() {
       m.dispose();
     });
 
+    test('what was recorded is on disk a second later, not only on stop', () async {
+      // BLF packs frames into containers; on a quiet bus one takes minutes to
+      // fill, and a crash or a kill must not take those minutes with it.
+      final m = TraceModel();
+      for (final f in [LogFormat.blf, LogFormat.asc]) {
+        final path = '${dir.path}/live.${f.extension}';
+        m.startRecording(path);
+        m.add(CanFrame(id: 1, data: b([1])));
+        m.add(CanFrame(id: 2, data: b([2])));
+        await Future<void>.delayed(const Duration(milliseconds: 1300));
+        expect((await readLogFile(path)).frames.map((f) => f.idHex), ['001', '002'], reason: path);
+        await m.stopRecording();
+      }
+      m.dispose();
+    });
+
+    test('a second recording finishes the first one', () async {
+      final m = TraceModel();
+      m.startRecording('${dir.path}/a.mf4');
+      m.add(CanFrame(id: 1, data: b([1])));
+      m.startRecording('${dir.path}/b.blf');
+      m.add(CanFrame(id: 2, data: b([2])));
+      await m.stopRecording();
+      expect((await readLogFile('${dir.path}/a.mf4')).frames.map((f) => f.idHex), ['001']);
+      expect((await readLogFile('${dir.path}/b.blf')).frames.map((f) => f.idHex), ['002']);
+      expect(m.statusLog.join(), contains('recorded 1 frames to ${dir.path}/a.mf4'));
+      m.dispose();
+    });
+
+    test('a recording that cannot be finished says so', () async {
+      final m = TraceModel();
+      m.startRecording('${dir.path}/r.blf');
+      await m.recorder!.stop(); // file closed under the recorder's feet
+      await expectLater(m.stopRecording(), throwsA(anything));
+      expect(m.recorder, isNull);
+      expect(m.statusLog.last, contains('could not be finished'));
+      m.dispose();
+    });
+
     test('offline frames fill the views but not the live statistics', () async {
       final m = TraceModel();
       final t = DateTime(2026);

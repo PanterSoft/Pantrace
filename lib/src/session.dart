@@ -75,14 +75,29 @@ class Session extends ChangeNotifier {
     _disposed = true;
     tx.dispose();
     replay?.dispose();
-    // Unawaited: finishing the log only patches its header and closes it.
-    model.stopRecording();
+    // Not awaited: finishing the log only patches its header and closes it.
+    model.stopRecording().ignore();
     for (final c in channels) {
       c.share?.stop();
       c.bus?.close();
     }
     model.dispose();
     super.dispose();
+  }
+
+  /// Before the app quits: the log gets its proper end and every adapter is
+  /// closed. Never throws and never takes long, quitting must always work.
+  Future<void> shutdown() async {
+    replay?.stop();
+    try {
+      await model.stopRecording();
+    } catch (_) {
+      // Nothing left to save it with.
+    }
+    await Future.wait([
+      for (final (i, c) in channels.indexed)
+        if (c.connected) disconnect(i).catchError((Object _) {}),
+    ]).timeout(const Duration(seconds: 3), onTimeout: () => const []);
   }
 
   // --- remembered setup ------------------------------------------------------

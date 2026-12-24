@@ -92,12 +92,16 @@ String assetUrl(String tag, {String repo = _repo}) =>
 
 /// Download the [tag] release and hand it to the OS installer, then quit so the
 /// files being replaced are not in use. Never returns on success. Throws
-/// otherwise, leaving the running install untouched.
+/// otherwise, leaving the running install untouched. [beforeExit] runs once the
+/// download is complete, to finish what must not be cut off.
 Future<Never> downloadAndInstall(String tag,
-    {void Function(double)? onProgress, String repo = _repo}) async {
+    {void Function(double)? onProgress,
+    Future<void> Function()? beforeExit,
+    String repo = _repo}) async {
   final file = File('${Directory.systemTemp.path}/$_assetName');
   await download(assetUrl(tag, repo: repo), file, onProgress);
   // coverage:ignore-start replaces the running app and exits the process
+  await beforeExit?.call();
   if (Platform.isWindows) {
     // Inno Setup: silent, closes and relaunches us around the file swap.
     await Process.start(file.path,
@@ -111,15 +115,24 @@ Future<Never> downloadAndInstall(String tag,
         '/bin/sh',
         [
           '-c',
-          'sleep 2; m=\$(mktemp -d); '
-              'hdiutil attach -nobrowse -quiet ${shellQuote(file.path)} -mountpoint "\$m" && '
-              'rm -rf ${shellQuote(app)} && cp -R "\$m/Pantrace.app" ${shellQuote(File(app).parent.path)}; '
-              'hdiutil detach -quiet "\$m"; open ${shellQuote(app)}'
+          'sleep 2; ${swapScript(file.path, app)}'
         ],
         mode: ProcessStartMode.detached);
   }
   exit(0);
   // coverage:ignore-end
+}
+
+/// Shell commands that replace [app] with the one in [dmg] and start it. The
+/// new bundle is copied next to the old one first: when that fails (disk full,
+/// damaged image) the installed app is still there.
+@visibleForTesting
+String swapScript(String dmg, String app) {
+  final old = shellQuote(app), copy = shellQuote('$app.new');
+  return 'm=\$(mktemp -d); rm -rf $copy; '
+      'hdiutil attach -nobrowse -quiet ${shellQuote(dmg)} -mountpoint "\$m" && '
+      'cp -R "\$m/Pantrace.app" $copy && rm -rf $old && mv $copy $old; '
+      'rm -rf $copy; hdiutil detach -quiet "\$m"; open $old';
 }
 
 /// Single-quote a path for /bin/sh.

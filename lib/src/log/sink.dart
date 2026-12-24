@@ -13,6 +13,9 @@ abstract class ByteSink {
 
   /// Overwrite already-written bytes at [offset].
   void patch(int offset, List<int> bytes);
+
+  /// Hands everything added so far to the OS.
+  void flush();
   Future<void> close();
 }
 
@@ -48,6 +51,9 @@ class MemorySink implements ByteSink {
   Uint8List get bytes => Uint8List.sublistView(_buf, 0, _len);
 
   @override
+  void flush() {}
+
+  @override
   Future<void> close() async {}
 }
 
@@ -58,11 +64,8 @@ class FileSink implements ByteSink {
   final _pending = BytesBuilder(copy: true);
   var _flushed = 0;
 
-  /// Flushed at 64 KiB or after a second, whichever comes first, so a crash
-  /// loses at most that much — even on a quiet bus.
+  /// Written out at 64 KiB; on a quiet bus whoever records calls [flush].
   static const flushAt = 64 * 1024;
-  static const flushAfter = Duration(seconds: 1);
-  final _sinceFlush = Stopwatch()..start();
 
   FileSink._(this._file);
 
@@ -76,11 +79,11 @@ class FileSink implements ByteSink {
   @override
   void add(List<int> bytes) {
     _pending.add(bytes);
-    if (_pending.length >= flushAt || _sinceFlush.elapsed >= flushAfter) flush();
+    if (_pending.length >= flushAt) flush();
   }
 
+  @override
   void flush() {
-    _sinceFlush.reset();
     if (_pending.isEmpty) return;
     final chunk = _pending.takeBytes();
     _file.writeFromSync(chunk);
