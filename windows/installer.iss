@@ -37,3 +37,18 @@ Name: "{autodesktop}\Pantrace"; Filename: "{app}\pantrace.exe"; Tasks: desktopic
 
 [Run]
 Filename: "{app}\pantrace.exe"; Description: "Launch Pantrace"; Flags: nowait postinstall skipifsilent
+; The in-app updater runs this silently once Pantrace has quit.
+Filename: "{app}\pantrace.exe"; Flags: nowait skipifnotsilent; Check: StartedByUpdater
+
+[Code]
+{ /RESTARTAPPLICATIONS alone does not bring Pantrace back: it only restarts what
+  Setup closed itself. Other silent installs (winget, scripts) stay silent. }
+function StartedByUpdater: Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/RESTARTAPPLICATIONS') = 0 then
+      Result := True;
+end;

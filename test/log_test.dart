@@ -23,17 +23,17 @@ final sample = <CanFrame>[
       timestamp: t0.add(const Duration(microseconds: 1500)),
       channel: 1,
       direction: FrameDirection.tx),
-  CanFrame(id: 0x7FF, rtr: true, data: b([]), timestamp: t0.add(const Duration(milliseconds: 3))),
+  CanFrame(id: 0x7FF, rtr: true, data: b([0, 0, 0, 0]), timestamp: t0.add(const Duration(milliseconds: 3))),
   CanFrame.error('bus off', timestamp: t0.add(const Duration(milliseconds: 4)), channel: 1),
   CanFrame(id: 0x001, data: b([]), timestamp: t0.add(const Duration(seconds: 2, microseconds: 7))),
 ];
 
 /// What survives a round trip: everything but the error text, which only
-/// CSV keeps, and (for CSV) the RTR flag.
+/// CSV keeps, and (for CSV) the RTR flag. A remote frame has a length only.
 String describe(CanFrame f, {bool keepRtr = true}) => f.isError
     ? 'ch${f.channel} error'
     : 'ch${f.channel} ${f.direction.name} ${f.extended ? 'x' : ''}${f.idHex}'
-        '${keepRtr && f.rtr ? ' rtr' : ''}${f.fd ? ' ${f.fdLabel.toLowerCase()}' : ''} [${f.dataHex}]';
+        '${keepRtr && f.rtr ? ' rtr ${f.dlc}' : '${f.fd ? ' ${f.fdLabel.toLowerCase()}' : ''} [${f.dataHex}]'}';
 
 void main() {
   group('LogFormat', () {
@@ -169,7 +169,8 @@ void main() {
         expect(describe(f[1]), 'ch1 rx x00000101 [01]');
         expect(describe(f[8]), 'ch0 rx x00000108 [08 08 08 08 08 08 08 08]');
         expect(describe(f[30]), 'ch0 rx x1ABCDEF0 [01 02]');
-        expect(describe(f[31]), 'ch1 rx x00000055 rtr []');
+        // Length 4, which python-can leaves out of its candump lines.
+        expect(describe(f[31]), 'ch1 rx x00000055 rtr ${name == 'py.log' ? 0 : 4}');
         expect(f[32].isError, isTrue);
         expect(f[32].timestamp.difference(f[0].timestamp).inMilliseconds, 700);
       });
@@ -190,7 +191,10 @@ void main() {
       expect(parseAscDate('Begin Triggerblock Sat Sep 26 12:05:01.5 am 2026'),
           DateTime(2026, 9, 26, 0, 5, 1, 500));
       expect(parseAscDate('date Sat Sep 26 14:30:00 2026'), DateTime(2026, 9, 26, 14, 30));
-      expect(parseAscDate('date Sa Mär 26 14:30:00 2026'), isNull); // localised
+      // A German CANoe writes German months.
+      expect(parseAscDate('date Sa Mär 26 14:30:00 2026'), DateTime(2026, 3, 26, 14, 30));
+      expect(parseAscDate('date Mit Dez 2 02:30:00.5 pm 2026'), DateTime(2026, 12, 2, 14, 30, 0, 500));
+      expect(parseAscDate('date Sat Xyz 26 14:30:00 2026'), isNull);
       expect(ascDate(DateTime(2026, 1, 5, 0, 7, 9, 3)), 'Mon Jan 05 12:07:09.003 am 2026');
     });
 
@@ -218,6 +222,18 @@ End TriggerBlock
     });
   });
 
+  test('relative ASC times also count from lines that are not frames', () {
+    const text = '''
+date Sat Sep 26 14:30:00.000 2026
+base hex  timestamps relative
+   0.500000 1  123             Rx   d 1 01
+   0.250000 1  Statistic: D 0 R 0 XD 0 XR 0 E 0 O 0 B 0.00%
+   0.250000 1  123             Rx   d 1 02
+''';
+    final log = decodeLog(LogFormat.asc, b(utf8.encode(text)));
+    expect(log.frames.last.timestamp, DateTime(2026, 9, 26, 14, 30, 1));
+  });
+
   group('TRC details', () {
     test('OLE dates round-trip', () {
       final t = DateTime(2026, 9, 26, 14, 30, 0, 123);
@@ -243,7 +259,7 @@ End TriggerBlock
       expect(log.frames.map(describe), [
         'ch0 rx 123 [00 11 22 33 44 55 66 77]',
         'ch0 tx x18FE6FFE [AA BB]',
-        'ch0 rx 100 rtr []',
+        'ch0 rx 100 rtr 4',
         'ch0 error',
       ]);
       expect(log.frames.first.timestamp,
@@ -274,9 +290,75 @@ not a frame
 ''';
       final log = decodeLog(LogFormat.candump, b(utf8.encode(text)));
       expect(log.frames.map(describe),
-          ['ch3 tx 123 [11 22]', 'ch0 rx 7FF rtr []', 'ch1 rx 100 fd brs [AA BB]', 'ch0 error']);
+          ['ch3 tx 123 [11 22]', 'ch0 rx 7FF rtr 4', 'ch1 rx 100 fd brs [AA BB]', 'ch0 error']);
       expect(log.frames.first.timestamp.microsecondsSinceEpoch, 1700000000500000);
       expect(log.skipped, 1);
+    });
+  });
+
+  group('MF4 details', () {
+    test('an unfinalised file reads to the end of its last data block', () async {
+      // What a crash mid-recording leaves, and how CANedge loggers write
+      // every file: the last DT block still has the bare header's length.
+      final bytes = await encodeLog(LogFormat.mf4, sample, start: t0);
+      final d = ByteData.sublistView(bytes);
+      bytes.setAll(0, ascii.encode('UnFinMF '));
+      d.setUint16(60, 0x05, Endian.little);
+      var dt = bytes.length - 4;
+      while (String.fromCharCodes(bytes, dt, dt + 4) != '##DT') {
+        dt--;
+      }
+      d.setUint64(dt + 8, 24, Endian.little);
+      expect(decodeLog(LogFormat.mf4, bytes).frames.map(describe), sample.map(describe));
+    });
+
+    test('constant fields and a DLC table, as CANedge loggers write them', () async {
+      // One group per bus and frame type: BusChannel, IDE and Dir are
+      // zero-bit fields whose conversion gives the constant, and DataLength
+      // is the DLC with a DLC -> length table.
+      final fd = [
+        for (final n in [12, 64])
+          CanFrame(id: 0x123, fd: true, brs: true, data: b(List.filled(n, n)), timestamp: t0),
+      ];
+      final bytes = BytesBuilder()..add(await encodeLog(LogFormat.mf4, fd, start: t0));
+      int cc(int type, List<double> values) {
+        final at = bytes.length;
+        final w = ByteData(24 + 4 * 8 + 24 + 8 * values.length);
+        w.setUint64(8, w.lengthInBytes, Endian.little);
+        w.setUint64(16, 4, Endian.little);
+        w.setUint8(56, type);
+        w.setUint16(62, values.length, Endian.little);
+        for (var i = 0; i < values.length; i++) {
+          w.setFloat64(80 + 8 * i, values[i], Endian.little);
+        }
+        bytes.add(Uint8List.view(w.buffer)..setAll(0, ascii.encode('##CC')));
+        return at;
+      }
+
+      final constant = {'BusChannel': cc(1, [2, 0]), 'IDE': cc(1, [1, 0]), 'Dir': cc(1, [1, 0])};
+      final dlcTable = cc(5, [for (var dlc = 0; dlc < 16; dlc++) ...[dlc.toDouble(), dlcToLength(dlc, fd: true).toDouble()]]);
+      final out = bytes.takeBytes();
+      final d = ByteData.sublistView(out);
+      String text(int at) => ascii.decode(out.sublist(at + 24, out.indexOf(0, at + 24)));
+      for (var at = 64; ascii.decode(out.sublist(at, at + 4)) != '##DT';) {
+        if (ascii.decode(out.sublist(at, at + 4)) == '##CN') {
+          final name = text(d.getUint64(at + 40, Endian.little));
+          final field = name.startsWith('CAN_DataFrame.') ? name.substring(14) : '';
+          if (constant.containsKey(field)) {
+            d.setUint64(at + 56, constant[field]!, Endian.little);
+            out[at + 88] = 6; // virtual data channel
+            d.setUint32(at + 96, 0, Endian.little); // no bits in the record
+          } else if (field == 'DataLength') {
+            d.setUint64(at + 56, dlcTable, Endian.little);
+            d.setUint32(at + 92, 13, Endian.little); // the DLC byte
+          }
+        }
+        at += d.getUint64(at + 8, Endian.little);
+      }
+      expect(decodeLog(LogFormat.mf4, out).frames.map(describe), [
+        'ch1 tx x00000123 fd brs [${List.filled(12, '0C').join(' ')}]',
+        'ch1 tx x00000123 fd brs [${List.filled(64, '40').join(' ')}]',
+      ]);
     });
   });
 
@@ -291,6 +373,25 @@ short,row
       final log = decodeLog(LogFormat.csv, b(utf8.encode(text)));
       expect(log.frames.single.error, 'said "no", twice');
       expect(log.skipped, 3);
+    });
+
+    test('CANsub and CANedge CSV', () {
+      const text = '''TimestampEpoch;BusChannel;ID;IDE;DLC;DataLength;Dir;EDL;BRS;ESI;RTR;DataBytes
+1767225600.000100;1;110;0;8;8;0;0;0;0;0;0102030405060708
+1767225600.0009;2;18FE6FFE;1;2;2;1;0;0;0;0;AABB
+1767225600.001000;1;7FF;0;4;0;0;0;0;0;1;
+1767225600.002000;2;300;0;9;12;0;1;1;0;0;000102030405060708090A0B
+1767225600.003000;1;zz;0;0;0;0;0;0;0;0;
+''';
+      final log = decodeLog(LogFormat.csv, b(utf8.encode(text)));
+      expect(log.frames.map(describe), [
+        'ch0 rx 110 [01 02 03 04 05 06 07 08]',
+        'ch1 tx x18FE6FFE [AA BB]',
+        'ch0 rx 7FF rtr 4',
+        'ch1 rx 300 fd brs [00 01 02 03 04 05 06 07 08 09 0A 0B]',
+      ]);
+      expect(log.frames[1].timestamp.microsecondsSinceEpoch, 1767225600000900);
+      expect(log.skipped, 1);
     });
   });
 

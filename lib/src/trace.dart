@@ -7,6 +7,8 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 
 import 'can.dart';
@@ -20,6 +22,10 @@ class TraceRow {
   final int id;
   final bool extended;
   final int channel;
+
+  /// A remote frame: a request for the message, so it gets a row of its own
+  /// instead of blanking the one with the data.
+  final bool rtr;
   int count = 0;
   Uint8List data;
   FrameDirection direction;
@@ -34,7 +40,7 @@ class TraceRow {
   int changedMask = 0;
 
   TraceRow(this.id, this.extended, this.channel, this.data, this.lastSeen,
-      this.direction);
+      this.direction, {this.rtr = false});
 
   /// Mean interval over the last two occurrences, in milliseconds.
   double? get periodMs {
@@ -43,11 +49,12 @@ class TraceRow {
     return lastSeen.difference(p).inMicroseconds / 1000.0;
   }
 
-  /// Unique per (channel, id, extended); the same id on two buses is two rows.
-  int get key => rowKey(channel, id, extended);
+  /// Unique per (channel, id, extended, rtr); the same id on two buses is two
+  /// rows.
+  int get key => rowKey(channel, id, extended, rtr);
 
-  static int rowKey(int channel, int id, bool extended) =>
-      (channel << 32) | DbcDatabase.key(id, extended);
+  static int rowKey(int channel, int id, bool extended, bool rtr) =>
+      (channel << 33) | (rtr ? 1 << 32 : 0) | DbcDatabase.key(id, extended);
 }
 
 enum TraceView { live, grouped, graphics }
@@ -89,18 +96,28 @@ class TraceModel extends ChangeNotifier {
   /// Set while frames are being logged to disk. Recording sees every frame,
   /// whatever the pause state or view filter.
   LogRecorder? recorder;
+  final _sinceFlush = Stopwatch()..start();
 
   TraceSort sort = TraceSort.id;
   bool sortAscending = true;
 
   // Filters
   String idFilter = '';
+  List<(int, int)> _idRanges = const [];
 
   // Statistics
   int totalFrames = 0;
   int errorFrames = 0;
   int _framesSinceTick = 0;
+
+  /// Averaged over the last second, like the bus load: over one repaint a bus
+  /// with ten frames a second would flicker between 0 and 20.
   double framesPerSecond = 0;
+
+  /// What each tick of that second counted: its start, frames, bits per bus.
+  final _ticks = ListQueue<(int, int, List<double>)>();
+  final _clock = Stopwatch()..start();
+  int _tickStart = 0;
   final _bitsSinceTick = List<double>.filled(channels, 0);
   final busLoadPercent = List<double>.filled(channels, 0);
   final bitrates = List<int>.filled(channels, 500000);
@@ -114,21 +131,33 @@ class TraceModel extends ChangeNotifier {
   }
 
   void _tick(Timer _) {
-    framesPerSecond = _framesSinceTick * 20.0;
+    if (_sinceFlush.elapsedMilliseconds >= 1000) {
+      _sinceFlush.reset();
+      _record((r) => r.flush());
+    }
+    final now = _clock.elapsedMicroseconds;
+    _ticks.addLast((_tickStart, _framesSinceTick, List.of(_bitsSinceTick)));
+    while (_ticks.length > 20) {
+      _ticks.removeFirst();
+    }
+    // At least the nominal time; more when the machine was too busy to tick.
+    final seconds = math.max(_ticks.length * 0.05, (now - _ticks.first.$1) / 1e6);
+    framesPerSecond = _ticks.fold(0, (n, t) => n + t.$2) / seconds;
     for (var c = 0; c < channels; c++) {
+      final bits = _ticks.fold(0.0, (n, t) => n + t.$3[c]);
       final br = bitrates[c];
-      busLoadPercent[c] =
-          br == 0 ? 0 : (_bitsSinceTick[c] * 20.0 / br * 100).clamp(0, 100);
+      busLoadPercent[c] = br == 0 ? 0 : (bits / seconds / br * 100).clamp(0, 100);
       _bitsSinceTick[c] = 0;
     }
     _framesSinceTick = 0;
+    _tickStart = now;
     notifyListeners();
   }
 
   /// Nominal frame length on the wire, ignoring bit stuffing (which adds up to
   /// ~20% on pathological payloads). Good enough for a load indicator.
   static int frameBits(CanFrame f) {
-    if (!f.fd) return (f.extended ? 67 : 47) + 8 * f.data.length;
+    if (!f.fd) return (f.extended ? 67 : 47) + (f.rtr ? 0 : 8 * f.data.length);
     return fdArbitrationBits(f) + fdDataBits(f);
   }
 
@@ -152,17 +181,23 @@ class TraceModel extends ChangeNotifier {
     return fdArbitrationBits(f) + fdDataBits(f) * bitrate / dataBitrate;
   }
 
-  void add(CanFrame frame) {
+  /// Runs [action] on the running recording, if any.
+  void _record(void Function(LogRecorder) action) {
     final r = recorder;
-    if (r != null) {
-      try {
-        r.write(frame);
-      } catch (e) {
-        // Disk full, drive unplugged: stop logging, keep tracing.
-        recorder = null;
-        addStatus('recording to ${r.path} stopped: $e');
-      }
+    if (r == null) return;
+    try {
+      action(r);
+    } catch (e) {
+      // Disk full, drive unplugged: stop logging, keep tracing. What did get
+      // written is still worth a proper file end.
+      recorder = null;
+      r.stop().ignore();
+      addStatus('recording to ${r.path} stopped: $e');
     }
+  }
+
+  void add(CanFrame frame) {
+    _record((r) => r.write(frame));
     // Error frames carry no payload, so they are counted on their own and kept
     // out of the rate and bus-load figures and out of the grouped view.
     if (!frame.isError) {
@@ -210,11 +245,11 @@ class TraceModel extends ChangeNotifier {
     totalFrames++;
     plot.feed(frame, messageFor(frame.channel, frame.id, frame.extended));
 
-    final key = TraceRow.rowKey(frame.channel, frame.id, frame.extended);
+    final key = TraceRow.rowKey(frame.channel, frame.id, frame.extended, frame.rtr);
     final existing = _rows[key];
     if (existing == null) {
       _rows[key] = TraceRow(frame.id, frame.extended, frame.channel, frame.data,
-          frame.timestamp, frame.direction)
+          frame.timestamp, frame.direction, rtr: frame.rtr)
         ..count = 1
         ..fd = frame.fd
         ..brs = frame.brs;
@@ -274,18 +309,26 @@ class TraceModel extends ChangeNotifier {
   }
 
   /// Starts logging every frame to [path]; the format follows the extension.
+  /// A recording already running is finished first.
   void startRecording(String path, {LogFormat format = LogFormat.blf}) {
+    stopRecording().ignore(); // reports its own outcome in the status log
     recorder = LogRecorder.start(path, format: format);
     addStatus('recording to $path (${recorder!.format.label})');
     notifyListeners();
   }
 
-  /// Finishes the log file. Returns the recorder that was running, if any.
+  /// Finishes the log file. Returns the recorder that was running, if any;
+  /// throws when the end of the file could not be written.
   Future<LogRecorder?> stopRecording() async {
     final r = recorder;
     if (r == null) return null;
     recorder = null;
-    await r.stop();
+    try {
+      await r.stop();
+    } catch (e) {
+      addStatus('recording to ${r.path} could not be finished: $e');
+      rethrow;
+    }
     addStatus('recorded ${r.frames} frames to ${r.path}');
     notifyListeners();
     return r;
@@ -318,6 +361,7 @@ class TraceModel extends ChangeNotifier {
 
   void setFilter(String text) {
     idFilter = text.trim();
+    _idRanges = parseIdFilter(idFilter);
     notifyListeners();
   }
 
@@ -339,28 +383,33 @@ class TraceModel extends ChangeNotifier {
   DbcMessage? messageFor(int channel, int id, bool extended) =>
       dbcs[channel]?.lookup(id, extended);
 
-  /// Accepts an id filter of comma-separated hex ids and hex ranges,
-  /// e.g. "123, 200-2FF". Empty means everything.
-  static bool matchesIdFilter(int id, String filter) {
-    if (filter.isEmpty) return true;
+  /// The id ranges of a filter of comma-separated hex ids and hex ranges,
+  /// e.g. "123, 200-2FF". Parts that are neither are left out.
+  static List<(int, int)> parseIdFilter(String filter) {
+    final out = <(int, int)>[];
     for (final part in filter.split(',')) {
-      final p = part.trim();
-      if (p.isEmpty) continue;
-      final dash = p.indexOf('-');
-      if (dash > 0) {
-        final lo = int.tryParse(p.substring(0, dash).trim(), radix: 16);
-        final hi = int.tryParse(p.substring(dash + 1).trim(), radix: 16);
-        if (lo != null && hi != null && id >= lo && id <= hi) return true;
-      } else {
-        if (int.tryParse(p, radix: 16) == id) return true;
+      final ends = part.split('-').map((e) => int.tryParse(e.trim(), radix: 16)).toList();
+      if (ends case [final int lo, final int hi] || [final int lo && final int hi]) {
+        out.add((lo, hi));
       }
+    }
+    return out;
+  }
+
+  /// Whether [filter] lets [id] through. Empty means everything.
+  static bool matchesIdFilter(int id, String filter) =>
+      filter.isEmpty || _inRanges(id, parseIdFilter(filter));
+
+  static bool _inRanges(int id, List<(int, int)> ranges) {
+    for (final (lo, hi) in ranges) {
+      if (id >= lo && id <= hi) return true;
     }
     return false;
   }
 
   /// Error frames have no id to filter on, and hiding them behind an id filter
   /// would hide exactly what the filter is usually being used to chase.
-  bool _passes(int id, bool extended) => matchesIdFilter(id, idFilter);
+  bool _passes(int id) => idFilter.isEmpty || _inRanges(id, _idRanges);
 
   /// Newest first, so the interesting end is at the top and no scroll
   /// management is needed.
@@ -368,7 +417,7 @@ class TraceModel extends ChangeNotifier {
     final out = <CanFrame>[];
     for (var i = _live.length - 1; i >= 0; i--) {
       final f = _live.elementAt(i); // O(1) on a ListQueue
-      if (f.isError || _passes(f.id, f.extended)) out.add(f);
+      if (f.isError || _passes(f.id)) out.add(f);
     }
     return out;
   }
@@ -400,7 +449,7 @@ class TraceModel extends ChangeNotifier {
   }
 
   List<TraceRow> get groupedRows {
-    final out = _rows.values.where((r) => _passes(r.id, r.extended)).toList();
+    final out = _rows.values.where((r) => _passes(r.id)).toList();
     final sign = sortAscending ? 1 : -1;
     out.sort((a, b) {
       final c = switch (sort) {
@@ -417,7 +466,7 @@ class TraceModel extends ChangeNotifier {
       // id on both buses ends up adjacent, which is what a gateway check wants.
       if (c != 0) return sign * c;
       final byId = _byId(a, b);
-      return byId != 0 ? byId : a.channel.compareTo(b.channel);
+      return byId != 0 ? byId : a.key.compareTo(b.key); // channel, then data before RTR
     });
     return out;
   }

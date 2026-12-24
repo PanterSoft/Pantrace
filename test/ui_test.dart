@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -134,7 +135,9 @@ class _FakePicker extends MethodChannelFilePicker {
     required String mimeType,
     String? dialogTitle,
     String? initialDirectory,
+    List<String>? allowedExtensions,
     Function(FilePickerStatus)? onFileSaving,
+    DarwinOptions darwinOptions = const DarwinOptions(),
     WindowsOptions windowsOptions = const WindowsOptions(),
     LinuxOptions linuxOptions = const LinuxOptions(),
     WebOptions webOptions = const WebOptions(),
@@ -565,6 +568,26 @@ void main() {
     expect(f.id, 0x123);
   });
 
+  testWidgets('a remote frame reads as one and has its own row', (tester) async {
+    final state = await pumpApp(tester);
+    final TraceModel model = state.model;
+    model.loadDbc(0, parseDbc(File('example/demo.dbc').readAsStringSync()), 'demo.dbc');
+    model.add(frame(0x123, [0xA0, 0x0F, 0x3C, 0, 0, 0, 0, 0]));
+    model.add(CanFrame(id: 0x123, rtr: true, data: Uint8List(8)));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('RTR'), findsOneWidget);
+    expect(model.groupedRows.map((r) => (r.rtr, r.count)), [(false, 1), (true, 1)]);
+    // Only the data row opens: a request has no signals to show.
+    await tester.tap(find.byTooltip('Expand all'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('20 degC'), findsOneWidget);
+    expect(find.text('-40 degC'), findsNothing);
+
+    model.setView(TraceView.live);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('RTR'), findsOneWidget);
+  });
+
   testWidgets('update flow: notice, install failure, download fallback', (tester) async {
     final launched = <String>[];
     final realLaunch = launch;
@@ -684,6 +707,22 @@ void main() {
       expect(find.text('Recorded 3 frames to $path'), findsOneWidget);
       final log = decodeLog(LogFormat.blf, File(path).readAsBytesSync());
       expect(log.frames.map((f) => f.idHex), ['321', '322', '323']);
+    });
+
+    testWidgets('quitting the app finishes the recording and closes the bus', (tester) async {
+      final state = await pumpApp(tester);
+      await tester.tap(find.text('Connect').first);
+      await tester.pumpAndSettle();
+      final path = '${dir.path}/quit.mf4';
+      state.model.startRecording(path);
+      fake.buses.single.inject(frame(0x321, [1, 2]));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      final answer = await tester.binding.handleRequestAppExit();
+      expect(answer, AppExitResponse.exit);
+      final log = decodeLog(LogFormat.mf4, File(path).readAsBytesSync());
+      expect(log.frames.map((f) => f.idHex), ['321']);
+      expect(fake.buses.single.isOpen, isFalse);
     });
 
     testWidgets('open a log into the trace, and the ways that fails', (tester) async {
@@ -871,6 +910,49 @@ void main() {
     await tester.tap(find.widgetWithText(FilledButton, 'Send'));
     await tester.pumpAndSettle();
     expect(bus.sent.last.data, [2, 0]);
+  });
+
+  testWidgets('send dialog refuses a signal value that does not fit', (tester) async {
+    final state = await pumpApp(tester);
+    await tester.tap(find.text('Connect').first);
+    await tester.pumpAndSettle();
+    final bus = fake.buses.single;
+    state.model.loadDbc(0, parseDbc(File('example/demo.dbc').readAsStringSync()), 'demo.dbc');
+    await tester.tap(find.text('Send'));
+    await tester.pumpAndSettle();
+    await pick(tester, 'msg0', 'EngineData  (123)');
+    final coolant = find.widgetWithText(TextField, 'CoolantTemp [degC]');
+    await tester.enterText(coolant, '300'); // 8 bits from -40: 215 is the end
+    await tester.pump();
+    expect(find.text('-40 … 215'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Send'));
+    await tester.pumpAndSettle();
+    expect(find.text('CoolantTemp is out of range'), findsOneWidget);
+    expect(bus.sent, isEmpty);
+    await tester.enterText(coolant, '215');
+    await tester.pump();
+    expect(find.text('-40 … 215'), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'Send'));
+    await tester.pumpAndSettle();
+    expect(bus.sent.single.data[2], 255);
+  });
+
+  testWidgets('send dialog shows the signals of the selected multiplexer page', (tester) async {
+    final state = await pumpApp(tester);
+    await tester.tap(find.text('Connect').first);
+    await tester.pumpAndSettle();
+    state.model.loadDbc(0, parseDbc(File('example/demo.dbc').readAsStringSync()), 'demo.dbc');
+    await tester.tap(find.text('Send'));
+    await tester.pumpAndSettle();
+    await pick(tester, 'msg0', 'SensorMux  (200)');
+    expect(find.widgetWithText(TextField, 'ManifoldPressure [kPa]'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'BatteryVoltage [mV]'), findsNothing);
+    await tester.enterText(find.widgetWithText(TextField, 'Selector'), '1');
+    await tester.pump();
+    expect(find.widgetWithText(TextField, 'ManifoldPressure [kPa]'), findsNothing);
+    await tester.enterText(find.widgetWithText(TextField, 'BatteryVoltage [mV]'), '102');
+    await tester.pump();
+    expect(find.text('01 01 00 00 00 00 00 00'), findsOneWidget);
   });
 
   testWidgets('CAN FD: pick a mode, connect, send, and read long payloads', (tester) async {

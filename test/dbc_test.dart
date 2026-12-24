@@ -238,6 +238,93 @@ line two";
     });
   });
 
+  group('what real-world databases contain', () {
+    DbcMessage only(String text) => parseDbc(text).messages.values.single;
+    DbcSignal sig(String attributes) => only('BO_ 1 M: 8 E\n SG_ s : $attributes E\n').signals.single;
+
+    test('IEEE float and double signals (SIG_VALTYPE_)', () {
+      final m = only('''
+BO_ 100 Floats: 8 ECU
+ SG_ F : 0|32@1- (1,0) [0|0] "A" X
+ SG_ B : 39|32@0- (2,1) [0|0] "" X
+
+SIG_VALTYPE_ 100 F : 1;
+SIG_VALTYPE_ 100 B 1;
+''');
+      final d = Uint8List(8);
+      ByteData.sublistView(d)
+        ..setFloat32(0, -12.5, Endian.little)
+        ..setFloat32(4, 0.25);
+      final [f, b] = m.signals;
+      expect(f.decode(d), -12.5);
+      expect(b.decode(d), 1.5);
+      expect(f.format(d), '-12.5 A');
+      f.rawInto(d, f.encodeRaw(3.75));
+      expect(ByteData.sublistView(d).getFloat32(0, Endian.little), 3.75);
+
+      final dbl = only('BO_ 1 M: 8 E\n SG_ D : 0|64@1- (1,0) [0|0] "" X\nSIG_VALTYPE_ 1 D : 2;\n').signals.single;
+      ByteData.sublistView(d).setFloat64(0, 1e-3, Endian.little);
+      expect(dbl.decode(d), 1e-3);
+      expect(dbl.encodeRaw(1e-3), dbl.rawFrom(d));
+    });
+
+    test('extended multiplexing: a multiplexed multiplexor and value ranges', () {
+      final m = only('''
+BO_ 200 Nested: 8 ECU
+ SG_ Service M : 0|8@1+ (1,0) [0|0] "" X
+ SG_ Pid m1M : 8|8@1+ (1,0) [0|0] "" X
+ SG_ Speed m13 : 16|8@1+ (1,0) [0|0] "" X
+ SG_ Other m2 : 8|8@1+ (1,0) [0|0] "" X
+
+SG_MUL_VAL_ 200 Pid Service 1-1;
+SG_MUL_VAL_ 200 Speed Pid 13-13, 20-22;
+SG_MUL_VAL_ 200 Other Service 2-2;
+''');
+      List<String> names(List<int> d) => m.signalsFor(bytes([...d, 0, 0, 0, 0, 0])).map((s) => s.name).toList();
+      expect(m.multiplexor!.name, 'Service');
+      expect(names([1, 13, 50]), ['Service', 'Pid', 'Speed']);
+      expect(names([1, 21, 50]), ['Service', 'Pid', 'Speed']);
+      expect(names([1, 14, 50]), ['Service', 'Pid']);
+      expect(names([2, 13, 50]), ['Service', 'Other']);
+    });
+
+    test('the pseudo-message for unassigned signals is not a message', () {
+      final db = parseDbc('BO_ 3221225472 VECTOR__INDEPENDENT_SIG_MSG: 0 Vector__XXX\n'
+          ' SG_ Orphan : 0|8@1+ (1,0) [0|0] "" X\n');
+      expect(db.messageCount, 0);
+    });
+
+    test('an unsigned 64-bit value stays positive', () {
+      final s = sig('0|64@1+ (1,0) [0|0] ""');
+      expect(s.decode(Uint8List(8)..fillRange(0, 8, 0xFF)), closeTo(1.8446744073709552e19, 1e5));
+    });
+
+    test('a fine resolution is not rounded away', () {
+      expect(sig('0|32@1- (0.0000001,0) [0|0] "deg"').format(bytes([0x15, 0xCD, 0x5B, 7, 0, 0, 0, 0])),
+          '12.3456789 deg');
+      expect(sig('0|16@1+ (0.25,0) [0|0] ""').format(bytes([5, 0])), '1.250');
+    });
+
+    test('a signal the frame is too short for has no value', () {
+      final m = only('BO_ 1 M: 8 E\n SG_ a : 0|8@1+ (1,-40) [0|0] "" E\n SG_ b : 23|16@0+ (1,-40) [0|0] "" E\n');
+      final [a, b] = m.signals;
+      expect((a.fits(1), b.fits(3), b.fits(4)), (true, false, true));
+      expect(a.fits(0), isFalse);
+    });
+
+    test('a value that does not fit is refused, not wrapped', () {
+      final u8 = sig('0|8@1+ (1,0) [0|0] ""');
+      expect(u8.encodeRaw(255), 255);
+      expect(() => u8.encodeRaw(300), throwsRangeError); // was sent as 44
+      expect(() => u8.encodeRaw(-1), throwsRangeError);
+      final i8 = sig('0|8@1- (0.5,0) [0|0] ""');
+      expect(i8.encodeRaw(-64), -128);
+      expect(() => i8.encodeRaw(64), throwsRangeError);
+      expect(() => u8.encodeRaw(double.nan), throwsRangeError);
+      expect(() => sig('0|8@1+ (0,0) [0|0] ""').encodeRaw(1), throwsRangeError);
+    });
+  });
+
   group('encode round-trip', () {
     for (final order in ByteOrder.values) {
       for (final start in [0, 3, 7, 12, 23]) {

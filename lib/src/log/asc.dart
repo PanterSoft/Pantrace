@@ -23,6 +23,9 @@ const _months = [
   'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
 ];
 
+/// CANoe writes the month in the language of Windows.
+const _germanMonths = {'mär': 2, 'mrz': 2, 'mai': 4, 'okt': 9, 'dez': 11};
+
 /// ASC's header date, e.g. `Sat Sep 26 09:30:00.123 am 2026`.
 String ascDate(DateTime t) {
   final h12 = t.hour % 12 == 0 ? 12 : t.hour % 12;
@@ -34,15 +37,15 @@ String ascDate(DateTime t) {
 }
 
 final _dateRe = RegExp(
-    r'([A-Za-z]{3})\w*\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})(?:[.,](\d+))?\s*(am|pm|AM|PM)?\s+(\d{4})');
+    r'([A-Za-zä]{3})\w*\s+(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})(?:[.,](\d+))?\s*(am|pm|AM|PM)?\s+(\d{4})');
 
 /// Parses the date after `date` / `Begin Triggerblock`; null if unreadable
-/// (e.g. localised month names from a German CANoe).
+/// (e.g. month names in a language other than English or German).
 DateTime? parseAscDate(String s) {
   final m = _dateRe.firstMatch(s);
   if (m == null) return null;
-  final month = _months.indexWhere(
-      (x) => x.toLowerCase() == m.group(1)!.toLowerCase());
+  final name = m.group(1)!.toLowerCase();
+  final month = _germanMonths[name] ?? _months.indexWhere((x) => x.toLowerCase() == name);
   if (month < 0) return null;
   var hour = int.parse(m.group(3)!);
   final ampm = m.group(7)?.toLowerCase();
@@ -110,6 +113,7 @@ class AscWriter extends LogWriter {
 final _frameRe = RegExp(
     r'^\s*(\d+(?:\.\d+)?)\s+(\d+)\s+([0-9A-Fa-f]+)(x?)\s+(Rx|Tx|TxRq)\s+([dDrR])\s*([0-9A-Fa-f]+)?(.*)$');
 final _errorRe = RegExp(r'^\s*(\d+(?:\.\d+)?)\s+(\d+)\s+ErrorFrame', caseSensitive: false);
+final _stampRe = RegExp(r'^\s*(\d+(?:\.\d+)?)\s');
 final _eventRe = RegExp(r'^\s*\d+(?:\.\d+)?\s+(\S+)');
 final _fdRe = RegExp(r'^\s*(\d+(?:\.\d+)?)\s+CANFD\s+(\d+)\s+(Rx|Tx)\s+(\S+)\s+(.*)$');
 
@@ -122,7 +126,7 @@ final _fdRe = RegExp(r'^\s*(\d+(?:\.\d+)?)\s+CANFD\s+(\d+)\s+(Rx|Tx)\s+(\S+)\s+(
   final dlc = int.tryParse(t[2], radix: 16);
   final len = int.tryParse(t[3]);
   if (dlc == null || len == null || len > 64 || t.length < 4 + len) return null;
-  final data = Uint8List(len);
+  var data = Uint8List(len);
   for (var i = 0; i < len; i++) {
     final v = int.tryParse(t[4 + i], radix: radix);
     if (v == null || v > 0xFF) return null;
@@ -130,11 +134,13 @@ final _fdRe = RegExp(r'^\s*(\d+(?:\.\d+)?)\s+CANFD\s+(\d+)\s+(Rx|Tx)\s+(\S+)\s+(
   }
   // Flags follow duration and bit count; without them it is an FD frame.
   final flags = t.length > 6 + len ? int.tryParse(t[6 + len], radix: 16) : null;
+  final rtr = flags != null && flags & 0x10 != 0;
+  if (rtr) data = Uint8List(dlc.clamp(0, 8));
   return (
     brs: t[0] == '1',
     esi: t[1] == '1',
     fd: flags == null || flags & 0x1000 != 0,
-    rtr: flags != null && flags & 0x10 != 0,
+    rtr: rtr,
     data: data,
   );
 }
@@ -144,15 +150,9 @@ DecodedLog readAsc(Uint8List bytes) {
   var start = DateTime.fromMillisecondsSinceEpoch(0);
   var radix = 16;
   var relative = false;
-  var last = 0.0;
+  var now = 0.0;
   var skipped = 0;
   final frames = <CanFrame>[];
-
-  DateTime at(double t) {
-    final abs = relative ? last + t : t;
-    last = abs;
-    return start.add(Duration(microseconds: (abs * 1e6).round()));
-  }
 
   for (final raw in const LineSplitter().convert(text)) {
     final line = raw.trimRight();
@@ -169,20 +169,26 @@ DecodedLog readAsc(Uint8List bytes) {
     if (lower.startsWith('begin triggerblock')) {
       // A later trigger block restarts the time base.
       start = parseAscDate(line) ?? start;
-      last = 0;
+      now = 0;
       continue;
     }
+    // Relative times count from the line before, whatever it was.
+    final sm = _stampRe.firstMatch(line);
+    if (sm == null) continue;
+    final stamp = double.parse(sm.group(1)!);
+    now = relative ? now + stamp : stamp;
+    final time = start.add(Duration(microseconds: (now * 1e6).round()));
     final m = _frameRe.firstMatch(line);
     if (m != null) {
       final id = int.tryParse(m.group(3)!, radix: radix);
       if (id == null) continue;
       final rtr = m.group(6)!.toLowerCase() == 'r';
       final dlc = int.tryParse(m.group(7) ?? '0', radix: radix) ?? 0;
-      final n = rtr ? 0 : (dlc > 8 ? 8 : dlc);
+      final n = dlc > 8 ? 8 : dlc;
       final tokens = m.group(8)!.trim().split(RegExp(r'\s+'));
       final data = Uint8List(n);
       var ok = true;
-      for (var i = 0; i < n; i++) {
+      for (var i = 0; i < n && !rtr; i++) {
         final v = i < tokens.length ? int.tryParse(tokens[i], radix: radix) : null;
         if (v == null || v > 0xFF) {
           ok = false;
@@ -198,8 +204,8 @@ DecodedLog readAsc(Uint8List bytes) {
         id: id,
         extended: m.group(4) == 'x' || id > 0x7FF,
         rtr: rtr,
-        data: rtr ? Uint8List(0) : data,
-        timestamp: at(double.parse(m.group(1)!)),
+        data: data,
+        timestamp: time,
         direction: m.group(5) == 'Rx' ? FrameDirection.rx : FrameDirection.tx,
         channel: int.parse(m.group(2)!) - 1,
       ));
@@ -222,8 +228,8 @@ DecodedLog readAsc(Uint8List bytes) {
         brs: f.fd && f.brs,
         esi: f.fd && f.esi,
         rtr: f.rtr,
-        data: f.rtr ? Uint8List(0) : f.data,
-        timestamp: at(double.parse(fdm.group(1)!)),
+        data: f.data,
+        timestamp: time,
         direction: fdm.group(3) == 'Tx' ? FrameDirection.tx : FrameDirection.rx,
         channel: int.parse(fdm.group(2)!) - 1,
       ));
@@ -232,7 +238,7 @@ DecodedLog readAsc(Uint8List bytes) {
     final e = _errorRe.firstMatch(line);
     if (e != null) {
       frames.add(CanFrame.error('error frame',
-          timestamp: at(double.parse(e.group(1)!)),
+          timestamp: time,
           channel: int.parse(e.group(2)!) - 1));
       continue;
     }

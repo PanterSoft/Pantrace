@@ -1,4 +1,5 @@
 // DBC (Vector CANdb) parser and signal decoder. Pure Dart, fully unit-tested.
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 enum ByteOrder { motorola, intel } // @0 = motorola/big, @1 = intel/little
@@ -20,6 +21,18 @@ class DbcSignal {
   /// >=0 = only present when the multiplexor equals this value, e.g. 'm3').
   final int? multiplexValue;
 
+  /// Extended multiplexing ('m3M'): only on some pages, and itself the
+  /// selector of further signals.
+  final bool nestedMultiplexor;
+
+  /// From SG_MUL_VAL_: the selector this signal depends on (null: the
+  /// message's 'M') and the selector values it is present for.
+  DbcSignal? multiplexedBy;
+  List<(int, int)>? multiplexRanges;
+
+  /// From SIG_VALTYPE_: the bits are an IEEE float (32) or double (64).
+  bool isFloat = false;
+
   /// Value table from VAL_, e.g. {0: 'Off', 1: 'On'}.
   final Map<int, String> valueTable;
 
@@ -38,11 +51,18 @@ class DbcSignal {
     required this.unit,
     required this.receivers,
     this.multiplexValue,
+    this.nestedMultiplexor = false,
     Map<int, String>? valueTable,
     this.comment = '',
   }) : valueTable = valueTable ?? {};
 
-  bool get isMultiplexor => multiplexValue == -1;
+  /// True when a payload of [bytes] bytes holds every bit of this signal. A
+  /// shorter frame does not carry it, so there is no value to show.
+  bool fits(int bytes) {
+    // Motorola counts down within a byte; make that a running position.
+    final first = byteOrder == ByteOrder.intel ? startBit : (startBit & ~7) + 7 - (startBit & 7);
+    return (first + length - 1) >> 3 < bytes;
+  }
 
   /// Pull this signal's raw integer out of [data].
   ///
@@ -109,19 +129,81 @@ class DbcSignal {
     }
   }
 
-  double decode(Uint8List data) => rawFrom(data) * factor + offset;
+  double decode(Uint8List data) => _physical(rawFrom(data));
 
-  int encodeRaw(double physical) => ((physical - offset) / factor).round();
+  static const _two64 = 18446744073709551616.0;
+
+  double _physical(int raw) {
+    if (isFloat) {
+      final b = ByteData(8)..setInt64(0, raw, Endian.little);
+      return (length == 32 ? b.getFloat32(0, Endian.little) : b.getFloat64(0, Endian.little)) *
+              factor + offset;
+    }
+    // Dart's int is signed: the top half of an unsigned 64-bit range is negative.
+    return (raw < 0 && !signed ? raw + _two64 : raw.toDouble()) * factor + offset;
+  }
+
+  /// The physical values this signal can carry, lowest first.
+  (double, double) get range {
+    if (isFloat) return (double.negativeInfinity, double.infinity);
+    final lo = signed ? -math.pow(2.0, length - 1) : 0.0;
+    final hi = math.pow(2.0, signed ? length - 1 : length) - 1;
+    final a = lo * factor + offset, b = hi * factor + offset;
+    return a <= b ? (a, b) : (b, a);
+  }
+
+  /// The raw value for [physical]. Throws a [RangeError] when it does not fit:
+  /// cut to the signal's length it would be a different value on the bus.
+  int encodeRaw(double physical) {
+    final scaled = (physical - offset) / factor;
+    if (!scaled.isFinite) throw RangeError('$name cannot be $physical');
+    if (isFloat) {
+      final b = ByteData(8);
+      if (length == 32) {
+        b.setFloat32(0, scaled, Endian.little);
+        return signed ? b.getInt32(0, Endian.little) : b.getUint32(0, Endian.little);
+      }
+      b.setFloat64(0, scaled, Endian.little);
+      return b.getInt64(0, Endian.little);
+    }
+    final v = scaled.roundToDouble();
+    final lo = signed ? -math.pow(2.0, length - 1) : 0;
+    if (v < lo || v >= math.pow(2.0, signed ? length - 1 : length)) {
+      throw RangeError('$name cannot be $physical');
+    }
+    return (length == 64 && !signed && v >= _two64 / 2 ? v - _two64 : v).toInt();
+  }
+
+  /// Decimals a value needs so that one raw step is visible: at least three,
+  /// none when factor and offset are whole numbers.
+  late final int decimals = () {
+    int places(double x) {
+      final m = RegExp(r'^-?\d+(?:\.(\d+))?(?:e([+-]\d+))?$').firstMatch('$x')!;
+      final digits = m[1] == null || m[1] == '0' ? 0 : m[1]!.length;
+      return digits - int.parse(m[2] ?? '0');
+    }
+
+    final n = math.max(places(factor), places(offset));
+    return n <= 0 ? 0 : n.clamp(3, 10);
+  }();
+
+  /// [v] with the digits that mean something, without trailing zeros.
+  String number(double v) {
+    if (!v.isFinite) return '$v';
+    final r = double.parse(isFloat
+        ? v.toStringAsPrecision(length == 32 ? 7 : 15)
+        : v.toStringAsFixed(decimals));
+    return r == r.roundToDouble() && r.abs() < 1e15 ? '${r.toInt()}' : '$r';
+  }
 
   /// Human-readable value: value-table name if one matches, else scaled number.
   String format(Uint8List data) {
+    if (!fits(data.length)) return '—';
     final raw = rawFrom(data);
     final named = valueTable[raw];
     if (named != null) return '$named ($raw)';
-    final phys = raw * factor + offset;
-    final text = (factor == factor.roundToDouble() && offset == offset.roundToDouble())
-        ? phys.toStringAsFixed(phys == phys.roundToDouble() ? 0 : 3)
-        : phys.toStringAsFixed(3);
+    final phys = _physical(raw);
+    final text = isFloat ? number(phys) : phys.toStringAsFixed(decimals);
     return unit.isEmpty ? text : '$text $unit';
   }
 }
@@ -151,16 +233,23 @@ class DbcMessage {
   });
 
   DbcSignal? get multiplexor =>
-      signals.where((s) => s.isMultiplexor).firstOrNull;
+      signals.where((s) => s.multiplexValue == -1).firstOrNull;
 
   /// Signals actually present in this particular frame, resolving multiplexing.
-  List<DbcSignal> signalsFor(Uint8List data) {
-    final mux = multiplexor;
-    if (mux == null) return signals;
-    final sel = mux.rawFrom(data);
-    return signals
-        .where((s) => s.multiplexValue == null || s.multiplexValue == -1 || s.multiplexValue == sel)
-        .toList();
+  List<DbcSignal> signalsFor(Uint8List data) => signals.any((s) => (s.multiplexValue ?? -1) >= 0)
+      ? signals.where((s) => selects(s, data)).toList()
+      : signals;
+
+  /// Whether the selector values in [data] put [s] into this frame.
+  bool selects(DbcSignal s, Uint8List data, [int depth = 0]) {
+    final page = s.multiplexValue;
+    if (page == null || page == -1) return true;
+    final by = s.multiplexedBy ?? multiplexor;
+    if (by == null) return true;
+    // A selector can sit on a page itself; the limit is for circular files.
+    if (depth > signals.length || !selects(by, data, depth + 1)) return false;
+    final value = by.rawFrom(data);
+    return (s.multiplexRanges ?? [(page, page)]).any((r) => value >= r.$1 && value <= r.$2);
   }
 }
 
@@ -195,13 +284,16 @@ class DbcParseException implements Exception {
 
 final _boRe = RegExp(r'^BO_\s+(\d+)\s+([A-Za-z0-9_]+)\s*:\s*(\d+)\s+([A-Za-z0-9_]+)');
 final _sgRe = RegExp(
-  r'^SG_\s+([A-Za-z0-9_]+)\s*(M|m\d+)?\s*:\s*'
+  r'^SG_\s+([A-Za-z0-9_]+)\s*(M|m\d+M?)?\s*:\s*'
   r'(\d+)\|(\d+)@([01])([+-])\s*'
   r'\(([^,]+),([^)]+)\)\s*'
   r'\[([^|]*)\|([^\]]*)\]\s*'
   r'"([^"]*)"\s*(.*)$',
 );
 final _frameFormatRe = RegExp(r'^BA_\s+"VFrameFormat"\s+BO_\s+(\d+)\s+(\d+)\s*;');
+final _mulValRe = RegExp(r'^SG_MUL_VAL_\s+(\d+)\s+([A-Za-z0-9_]+)\s+([A-Za-z0-9_]+)\s+(.*);');
+final _rangeRe = RegExp(r'(\d+)\s*-\s*(\d+)');
+final _valTypeRe = RegExp(r'^SIG_VALTYPE_\s+(\d+)\s+([A-Za-z0-9_]+)\s*:?\s*([0-3])\s*;');
 final _valRe = RegExp(r'^VAL_\s+(\d+)\s+([A-Za-z0-9_]+)\s+(.*);');
 final _valPairRe = RegExp(r'(-?\d+)\s+"([^"]*)"');
 final _cmMsgRe = RegExp(r'^CM_\s+BO_\s+(\d+)\s+"(.*)"\s*;', dotAll: true);
@@ -215,6 +307,8 @@ DbcDatabase parseDbc(String source) {
   var nodes = <String>[];
   // Signal lookup by (rawId, signalName) so VAL_/CM_ can attach afterwards.
   final byRawId = <int, DbcMessage>{};
+  DbcSignal? signal(String rawId, String name) =>
+      byRawId[int.parse(rawId)]?.signals.where((s) => s.name == name).firstOrNull;
 
   final lines = source.split(RegExp(r'\r?\n'));
   DbcMessage? current;
@@ -226,6 +320,11 @@ DbcDatabase parseDbc(String source) {
     if (line.startsWith('BO_ ')) {
       final m = _boRe.firstMatch(line);
       if (m == null) throw DbcParseException('malformed BO_: $line', i + 1);
+      // CANdb++ parks signals without a message under this name.
+      if (m.group(2) == 'VECTOR__INDEPENDENT_SIG_MSG') {
+        current = null;
+        continue;
+      }
       final rawId = int.parse(m.group(1)!);
       final extended = (rawId & 0x80000000) != 0;
       final msg = DbcMessage(
@@ -251,7 +350,7 @@ DbcDatabase parseDbc(String source) {
       if (muxTag == 'M') {
         mux = -1;
       } else if (muxTag != null && muxTag.startsWith('m')) {
-        mux = int.parse(muxTag.substring(1));
+        mux = int.parse(muxTag.substring(1).replaceAll('M', ''));
       }
       current.signals.add(DbcSignal(
         name: m.group(1)!,
@@ -266,6 +365,7 @@ DbcDatabase parseDbc(String source) {
         unit: m.group(11)!,
         receivers: m.group(12)!.trim().split(RegExp(r'[,\s]+')).where((s) => s.isNotEmpty).toList(),
         multiplexValue: mux,
+        nestedMultiplexor: muxTag != null && muxTag.length > 1 && muxTag.endsWith('M'),
       ));
       continue;
     }
@@ -282,11 +382,35 @@ DbcDatabase parseDbc(String source) {
     if (line.startsWith('VAL_ ')) {
       final m = _valRe.firstMatch(line);
       if (m == null) continue;
-      final msg = byRawId[int.parse(m.group(1)!)];
-      final sig = msg?.signals.where((s) => s.name == m.group(2)).firstOrNull;
+      final sig = signal(m.group(1)!, m.group(2)!);
       if (sig == null) continue;
       for (final p in _valPairRe.allMatches(m.group(3)!)) {
         sig.valueTable[int.parse(p.group(1)!)] = p.group(2)!;
+      }
+      continue;
+    }
+
+    if (line.startsWith('SG_MUL_VAL_ ')) {
+      final m = _mulValRe.firstMatch(line);
+      if (m == null) continue;
+      final sig = signal(m.group(1)!, m.group(2)!);
+      final by = signal(m.group(1)!, m.group(3)!);
+      if (sig == null || by == null) continue;
+      sig
+        ..multiplexedBy = by
+        ..multiplexRanges = [
+          for (final r in _rangeRe.allMatches(m.group(4)!))
+            (int.parse(r.group(1)!), int.parse(r.group(2)!)),
+        ];
+      continue;
+    }
+
+    if (line.startsWith('SIG_VALTYPE_ ')) {
+      // 0 = integer, 1 = 32-bit IEEE float, 2 = 64-bit IEEE double.
+      final m = _valTypeRe.firstMatch(line);
+      final sig = m == null ? null : signal(m.group(1)!, m.group(2)!);
+      if (sig != null) {
+        sig.isFloat = switch (m!.group(3)) { '1' => sig.length == 32, '2' => sig.length == 64, _ => false };
       }
       continue;
     }
@@ -302,9 +426,7 @@ DbcDatabase parseDbc(String source) {
       i = j;
       final ms = _cmSigRe.firstMatch(block);
       if (ms != null) {
-        final msg = byRawId[int.parse(ms.group(1)!)];
-        final sig = msg?.signals.where((s) => s.name == ms.group(2)).firstOrNull;
-        if (sig != null) sig.comment = ms.group(3)!;
+        signal(ms.group(1)!, ms.group(2)!)?.comment = ms.group(3)!;
         continue;
       }
       final mm = _cmMsgRe.firstMatch(block);
@@ -322,7 +444,7 @@ DbcDatabase parseDbc(String source) {
       continue;
     }
 
-    // BO_TX_BU_, other BA_, SIG_VALTYPE_, NS_, etc. — not needed for tracing.
+    // BO_TX_BU_, other BA_, NS_, etc. — not needed for tracing.
     if (line.startsWith('BO_') || line.startsWith('SG_')) continue;
   }
 

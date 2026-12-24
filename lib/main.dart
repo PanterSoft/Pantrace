@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' show AppExitResponse;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
@@ -106,9 +107,17 @@ class _TracerPageState extends State<TracerPage> {
     }
   }
 
+  /// Quitting does not dispose the widgets, so this is where a running
+  /// recording is finished.
+  late final _lifecycle = AppLifecycleListener(onExitRequested: () async {
+    await session.shutdown();
+    return AppExitResponse.exit;
+  });
+
   @override
   void initState() {
     super.initState();
+    _lifecycle;
     session.restore();
     session.addListener(() => setState(() {}));
     session.refreshDevices();
@@ -156,7 +165,8 @@ class _TracerPageState extends State<TracerPage> {
       ),
     ));
     try {
-      await downloadAndInstall(tag, onProgress: (v) => progress.value = v);
+      await downloadAndInstall(tag,
+          onProgress: (v) => progress.value = v, beforeExit: session.shutdown);
     } catch (e) {
       if (!mounted) return;
       Navigator.of(context).pop();
@@ -170,6 +180,7 @@ class _TracerPageState extends State<TracerPage> {
 
   @override
   void dispose() {
+    _lifecycle.dispose();
     session.dispose();
     super.dispose();
   }
@@ -189,15 +200,15 @@ class _TracerPageState extends State<TracerPage> {
   /// into the save dialog wins over the menu choice.
   Future<void> _export(LogFormat format) async {
     final frames = model.bufferedFrames;
-    final uri = await FilePicker.saveFile(
-      dialogTitle: 'Export trace as ${format.label}',
-      fileName: 'cantrace.${format.extension}',
-      bytes: await encodeLog(format, frames),
-    );
-    if (uri == null) return;
-    final path = uri.toFilePath();
-    final typed = LogFormat.fromPath(path);
     try {
+      final uri = await FilePicker.saveFile(
+        dialogTitle: 'Export trace as ${format.label}',
+        fileName: 'cantrace.${format.extension}',
+        bytes: await encodeLog(format, frames),
+      );
+      if (uri == null) return;
+      final path = uri.toFilePath();
+      final typed = LogFormat.fromPath(path);
       if (typed != null && typed != format) {
         File(path).writeAsBytesSync(await encodeLog(typed, frames));
       }
@@ -215,13 +226,13 @@ class _TracerPageState extends State<TracerPage> {
 
   /// Asks for a file and streams every frame from now on into it.
   Future<void> _startRecording(LogFormat format) async {
-    final uri = await FilePicker.saveFile(
-      dialogTitle: 'Record trace as ${format.label}',
-      fileName: 'trace-${_fileStamp(DateTime.now())}.${format.extension}',
-      bytes: Uint8List(0),
-    );
-    if (uri == null) return;
     try {
+      final uri = await FilePicker.saveFile(
+        dialogTitle: 'Record trace as ${format.label}',
+        fileName: 'trace-${_fileStamp(DateTime.now())}.${format.extension}',
+        bytes: Uint8List(0),
+      );
+      if (uri == null) return;
       model.startRecording(uri.toFilePath(), format: format);
     } catch (e) {
       _toast('Could not start recording: $e');
@@ -229,8 +240,12 @@ class _TracerPageState extends State<TracerPage> {
   }
 
   Future<void> _stopRecording() async {
-    final r = await model.stopRecording();
-    if (r != null) _toast('Recorded ${r.frames} frames to ${r.path}');
+    try {
+      final r = await model.stopRecording();
+      if (r != null) _toast('Recorded ${r.frames} frames to ${r.path}');
+    } catch (e) {
+      _toast('The recording could not be finished: $e');
+    }
   }
 
   /// Picks and decodes a log file; null when cancelled or unreadable.
@@ -540,7 +555,11 @@ class _DataLine extends _Line {
 
 /// Rows that open: decodable ones, and ones whose payload is too long to
 /// read in one table cell.
-bool _expandable(TraceRow r, DbcMessage? msg) => msg != null || r.data.length > 8;
+bool _expandable(TraceRow r, DbcMessage? msg) =>
+    !r.rtr && (msg != null || r.data.length > 8);
+
+/// What a remote frame shows instead of data.
+final _rtrLabel = Text('RTR', style: _mono.copyWith(color: Colors.lightBlueAccent));
 
 class _GroupedTable extends StatelessWidget {
   final _TracerPageState state;
@@ -553,7 +572,7 @@ class _GroupedTable extends StatelessWidget {
     for (final r in model.groupedRows) {
       final msg = model.messageFor(r.channel, r.id, r.extended);
       lines.add(_MsgLine(r, msg));
-      if (state.expanded.contains(r.key)) {
+      if (state.expanded.contains(r.key) && !r.rtr) {
         if (msg != null) {
           for (final sig in msg.signalsFor(r.data)) {
             lines.add(_SigLine(r, sig));
@@ -647,7 +666,9 @@ class _GroupedTable extends StatelessWidget {
                         fontSize: 13,
                         color: msg == null ? Colors.grey : theme.colorScheme.primary))),
             Expanded(flex: 1, child: _lenText(r.data.length, fd: r.fd, brs: r.brs)),
-            Expanded(flex: 6, child: _HexData(r.data, changedMask: r.changedMask)),
+            Expanded(
+                flex: 6,
+                child: r.rtr ? _rtrLabel : _HexData(r.data, changedMask: r.changedMask)),
             Expanded(flex: 2, child: Text('${r.count}', style: _mono)),
             Expanded(
                 flex: 2,
@@ -721,7 +742,7 @@ class _GroupedTable extends StatelessWidget {
                   style: _mono.copyWith(fontWeight: FontWeight.bold))),
           Expanded(
               flex: 2,
-              child: Text('${s.rawFrom(data)}',
+              child: Text(s.fits(data.length) ? '${s.rawFrom(data)}' : '',
                   style: _mono.copyWith(color: Colors.grey))),
           Expanded(
               flex: 2,
@@ -856,7 +877,7 @@ class _LiveTable extends StatelessWidget {
                             Expanded(
                                 flex: 1,
                                 child: _lenText(f.data.length, fd: f.fd, brs: f.brs)),
-                            Expanded(flex: 6, child: _HexData(f.data)),
+                            Expanded(flex: 6, child: f.rtr ? _rtrLabel : _HexData(f.data)),
                           ],
                         ),
                       ),

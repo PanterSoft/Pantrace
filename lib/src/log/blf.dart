@@ -179,6 +179,13 @@ class BlfWriter extends LogWriter {
     _uncompressed += _objBaseSize + _containerHeaderSize + raw.length;
   }
 
+  /// Closes the container early, so its frames reach the disk.
+  @override
+  void flush() {
+    _flush();
+    super.flush();
+  }
+
   @override
   Future<void> close() async {
     _flush();
@@ -222,7 +229,7 @@ DecodedLog readBlf(Uint8List bytes) {
           extended: id & _extFlag != 0,
           rtr: rtr,
           data: rtr
-              ? Uint8List(0)
+              ? Uint8List(dlc)
               : Uint8List.fromList(
                   o.buffer.asUint8List(o.offsetInBytes + p + 8, dlc)),
           timestamp: t,
@@ -249,7 +256,9 @@ DecodedLog readBlf(Uint8List bytes) {
           fd: fd,
           brs: fdFlags & _fdBrs != 0,
           esi: fdFlags & _fdEsi != 0,
-          data: rtr ? Uint8List(0) : Uint8List.fromList(o.buffer.asUint8List(o.offsetInBytes + p + 20, n)),
+          data: rtr
+              ? Uint8List(o.getUint8(p + 3).clamp(0, 8))
+              : Uint8List.fromList(o.buffer.asUint8List(o.offsetInBytes + p + 20, n)),
           timestamp: t,
           direction: fl & _txFlag != 0 ? FrameDirection.tx : FrameDirection.rx,
           channel: ch < 0 ? 0 : ch,
@@ -275,7 +284,7 @@ DecodedLog readBlf(Uint8List bytes) {
           fd: fd,
           brs: fl & _fd64Brs != 0,
           esi: fl & _fd64Esi != 0,
-          data: rtr ? Uint8List(0) : data,
+          data: rtr ? Uint8List(o.getUint8(p + 1).clamp(0, 8)) : data,
           timestamp: t,
           direction: o.getUint8(p + 34) != 0 ? FrameDirection.tx : FrameDirection.rx,
           channel: ch < 0 ? 0 : ch,

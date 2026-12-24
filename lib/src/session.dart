@@ -35,6 +35,9 @@ class Channel {
   int? dataBitrate;
   bool connecting = false;
   bool get connected => bus != null;
+
+  /// Has a claim on [device]: a scan must not change it, nobody else open it.
+  bool get inUse => connected || connecting;
 }
 
 class Session extends ChangeNotifier {
@@ -75,14 +78,29 @@ class Session extends ChangeNotifier {
     _disposed = true;
     tx.dispose();
     replay?.dispose();
-    // Unawaited: finishing the log only patches its header and closes it.
-    model.stopRecording();
+    // Not awaited: finishing the log only patches its header and closes it.
+    model.stopRecording().ignore();
     for (final c in channels) {
       c.share?.stop();
       c.bus?.close();
     }
     model.dispose();
     super.dispose();
+  }
+
+  /// Before the app quits: the log gets its proper end and every adapter is
+  /// closed. Never throws and never takes long, quitting must always work.
+  Future<void> shutdown() async {
+    replay?.stop();
+    try {
+      await model.stopRecording();
+    } catch (_) {
+      // Nothing left to save it with.
+    }
+    await Future.wait([
+      for (final (i, c) in channels.indexed)
+        if (c.connected) disconnect(i).catchError((Object _) {}),
+    ]).timeout(const Duration(seconds: 3), onTimeout: () => const []);
   }
 
   // --- remembered setup ------------------------------------------------------
@@ -151,8 +169,14 @@ class Session extends ChangeNotifier {
         ? 'scan: no CAN interfaces found (virtual bus only)'
         : 'scan: $hw CAN interface${hw == 1 ? '' : 's'} found');
     scanning = false;
-    devices = found;
+    // An adapter in use does not answer the scan, but it is still there.
+    devices = {
+      ...found,
+      for (final c in channels)
+        if (c.inUse && c.device != null) c.device!,
+    }.toList();
     for (final (i, c) in channels.indexed) {
+      if (c.inUse) continue;
       if (c.device != null && !found.contains(c.device)) c.device = null;
       // The chosen interface wins as soon as it is plugged in.
       final at = c.chosen == null ? -1 : found.indexOf(c.chosen!);
@@ -202,10 +226,10 @@ class Session extends ChangeNotifier {
   Future<void> connect(int ch) async {
     final c = channels[ch];
     final d = c.device;
-    if (d == null) return;
+    if (d == null || c.inUse) return;
     // One physical interface cannot be two buses; the virtual one can.
     if (d.backend != 'virtual' &&
-        channels.any((o) => o != c && o.connected && o.device == d)) {
+        channels.any((o) => o != c && o.inUse && o.device == d)) {
       _problem('${d.label} is already in use by another channel');
       return;
     }
@@ -219,6 +243,8 @@ class Session extends ChangeNotifier {
         // The backend closes itself when the device goes away.
         if (!b.isOpen && c.bus == b) {
           c.bus = null;
+          tx.stopAll(channel: ch);
+          if (c.share != null) unawaited(setShared(ch, false));
           _changed();
         }
       });
@@ -263,6 +289,8 @@ class Session extends ChangeNotifier {
     if (on && b != null) {
       final s = CanShare(b,
           onClientSent: (f) => model.add(f.withChannel(ch)),
+          onRefused: (e) =>
+              model.addStatus('CAN${ch + 1}: a frame from a sharing client was not sent: $e'),
           busEchoes: c.device?.backend == 'virtual');
       try {
         final endpoints = await s.start();
@@ -287,8 +315,11 @@ class Session extends ChangeNotifier {
     checkSendable(template, fdMode: c.dataBitrate != null);
     final frame = CanFrame(
         id: template.id,
-        // FD payloads only come in some lengths; pad like the controller would.
-        data: template.fd && fdPaddedLength(template.data.length) != template.data.length
+        // A remote frame has a length but no payload. FD payloads only come in
+        // some lengths; pad like the controller would.
+        data: template.rtr
+            ? Uint8List(template.data.length)
+            : template.fd && fdPaddedLength(template.data.length) != template.data.length
             ? (Uint8List(fdPaddedLength(template.data.length))..setAll(0, template.data))
             : template.data,
         extended: template.extended,
@@ -319,15 +350,19 @@ class Session extends ChangeNotifier {
 
   // --- databases -------------------------------------------------------------
 
-  /// CANoe's offline mode: a recorded log goes into the trace views. Returns
-  /// how many frames were loaded.
+  /// CANoe's offline mode: a recorded log goes into the trace views, in place
+  /// of what is there unless a bus is still adding to it. Returns how many
+  /// frames were loaded.
   int openLog(String name, DecodedLog log) {
+    if (!anyConnected) model.clear();
     final dropped = model.addOffline(log.frames);
+    final loaded = log.frames.length - dropped;
     final notes = [
+      if (loaded > TraceModel.liveCapacity)
+        'the live view holds the last ${TraceModel.liveCapacity}',
       if (log.skipped > 0) '${log.skipped} unsupported records skipped',
       if (dropped > 0) '$dropped frames on channels beyond CAN${TraceModel.channels}',
     ];
-    final loaded = log.frames.length - dropped;
     model.addStatus('loaded $loaded frames from $name'
         '${notes.isEmpty ? '' : ' (${notes.join(', ')})'}');
     for (final f in log.frames) {
@@ -344,8 +379,15 @@ class Session extends ChangeNotifier {
   /// Throws when [bytes] is not a readable DBC; a loaded one then stays.
   /// [file] is the path to load it from next time.
   void loadDbc(int ch, String name, List<int> bytes, {String? file}) {
-    // DBCs from older tools are latin-1; allowMalformed keeps those readable.
-    final db = parseDbc(utf8.decode(bytes, allowMalformed: true));
+    // Vector's editors save the Windows code page, so a degree sign is not
+    // valid UTF-8.
+    String text;
+    try {
+      text = utf8.decode(bytes);
+    } on FormatException {
+      text = latin1.decode(bytes);
+    }
+    final db = parseDbc(text);
     model.loadDbc(ch, db, name);
     model.addStatus('CAN${ch + 1}: loaded $name: '
         '${db.messageCount} messages, ${db.signalCount} signals');

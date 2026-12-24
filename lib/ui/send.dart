@@ -3,12 +3,6 @@ part of '../main.dart';
 String _hexBytes(Uint8List data) =>
     data.map((b) => b.toRadixString(16).toUpperCase().padLeft(2, '0')).join(' ');
 
-/// A physical value without float noise: 12.5, not 12.500000000001.
-String _number(double v) {
-  if (v == v.roundToDouble() && v.abs() < 1e15) return v.toInt().toString();
-  return double.parse(v.toStringAsPrecision(10)).toString();
-}
-
 /// Compose and send a frame once or cyclically — raw, or by signal values
 /// when the channel has a DBC (CANoe's Interactive Generator).
 class _SendDialog extends StatefulWidget {
@@ -32,6 +26,12 @@ class _SendDialogState extends State<_SendDialog> {
   String? error;
   DbcMessage? message;
   final signalCtrls = <String, TextEditingController>{};
+
+  /// Signals whose field holds a value they cannot carry, and what they can.
+  final outOfRange = <String, String>{};
+
+  /// The payload the signal fields show; decides which multiplexed ones do.
+  Uint8List payload = Uint8List(0);
 
   DbcDatabase? get db => widget.state.model.dbcs[channel];
 
@@ -65,6 +65,7 @@ class _SendDialogState extends State<_SendDialog> {
     setState(() {
       message = m;
       error = null;
+      outOfRange.clear();
       if (m == null) return;
       idCtrl.text = m.id.toRadixString(16).toUpperCase();
       extended = m.extended;
@@ -76,11 +77,14 @@ class _SendDialogState extends State<_SendDialog> {
     });
   }
 
-  /// Fills the signal fields from [data].
-  void _showSignals(Uint8List data) {
+  /// Fills the signal fields from [data], but not the one being typed in.
+  void _showSignals(Uint8List data, {DbcSignal? except}) {
+    payload = data;
     for (final s in message?.signals ?? const <DbcSignal>[]) {
+      if (s == except) continue;
+      outOfRange.remove(s.name);
       signalCtrls.putIfAbsent(s.name, TextEditingController.new).text =
-          _number(s.decode(data));
+          s.number(s.decode(data));
     }
   }
 
@@ -98,10 +102,21 @@ class _SendDialogState extends State<_SendDialog> {
     final current = _data() ?? Uint8List(0);
     final len = m.length.clamp(0, fd ? 64 : 8);
     final data = Uint8List(len)..setRange(0, math.min(current.length, len), current);
-    s.rawInto(data, named ?? s.encodeRaw(phys!));
+    final int raw;
+    try {
+      raw = named ?? s.encodeRaw(phys!);
+    } on RangeError {
+      final (lo, hi) = s.range;
+      setState(() => outOfRange[s.name] = '${s.number(lo)} … ${s.number(hi)}');
+      return;
+    }
+    s.rawInto(data, raw);
     setState(() {
       error = null;
+      outOfRange.remove(s.name);
       dataCtrl.text = _hexBytes(data);
+      // Signals can overlap (multiplexing), so the others may have changed.
+      _showSignals(data, except: s);
     });
   }
 
@@ -113,6 +128,10 @@ class _SendDialogState extends State<_SendDialog> {
     }
     var data = _data();
     if (data == null) return;
+    // The bytes still hold the signal's last good value, not what is shown.
+    if (message != null && outOfRange.isNotEmpty) {
+      return setState(() => error = '${outOfRange.keys.first} is out of range');
+    }
     if (fd && rtr) return setState(() => error = 'CAN FD has no remote frames');
     // FD lengths go 8, 12, 16, 20, 24, 32, 48, 64: pad up to the next one.
     if (fd && fdPaddedLength(data.length) != data.length) {
@@ -199,7 +218,7 @@ class _SendDialogState extends State<_SendDialog> {
                 style: _mono,
                 onChanged: (_) {
                   final d = _data();
-                  if (d != null) _showSignals(d);
+                  if (d != null) setState(() => _showSignals(d));
                 },
                 maxLines: null,
                 decoration: InputDecoration(
@@ -209,7 +228,7 @@ class _SendDialogState extends State<_SendDialog> {
                     border: const OutlineInputBorder()),
               ),
               if (message != null)
-                for (final s in message!.signals)
+                for (final s in message!.signalsFor(payload))
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
                     child: TextField(
@@ -220,6 +239,7 @@ class _SendDialogState extends State<_SendDialog> {
                       onChanged: (v) => _setSignal(s, v),
                       decoration: InputDecoration(
                         labelText: '${s.name}${s.unit.isEmpty ? '' : ' [${s.unit}]'}',
+                        errorText: outOfRange[s.name],
                         helperText: s.valueTable.isEmpty
                             ? null
                             : s.valueTable.entries.map((e) => '${e.key}=${e.value}').join('  '),
@@ -329,7 +349,7 @@ class _TxListDialog extends StatelessWidget {
                           title: Text(
                               '${j.frame.extended ? 'x' : ''}${j.frame.idHex}  '
                               '[${j.frame.data.length}]${j.frame.fd ? ' ${j.frame.fdLabel}' : ''} '
-                              '${j.frame.dataHex}${j.frame.rtr ? '  RTR' : ''}',
+                              '${j.frame.rtr ? 'RTR' : j.frame.dataHex}',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: _mono),
