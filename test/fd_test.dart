@@ -22,7 +22,13 @@ Uint8List seq(int n, [int from = 0]) => Uint8List.fromList(List.generate(n, (i) 
 CanFrame fdFrame(int id, Uint8List data, {bool ext = false, bool brs = true, bool esi = false}) =>
     CanFrame(id: id, data: data, extended: ext, fd: true, brs: brs, esi: esi);
 
-Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 20));
+/// Many short waits, not one long one: on a busy machine a single delay can be
+/// over before the 1 ms poll timers had their turn.
+Future<void> settle() async {
+  for (var i = 0; i < 20; i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+  }
+}
 
 void main() {
   group('frame model', () {
@@ -100,7 +106,9 @@ void main() {
       m.dataBitrates[0] = 8000000;
       m.add(fdFrame(0x100, seq(64)));
       m.add(fdFrame(0x101, seq(64), brs: false).withChannel(1));
-      await Future<void>.delayed(const Duration(milliseconds: 70));
+      for (var i = 0; i < 1000 && m.busLoadPercent[1] == 0; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
       expect(m.busLoadPercent[0], lessThan(m.busLoadPercent[1]));
       final r = m.groupedRows.first;
       expect((r.fd, r.brs), (true, true));
@@ -433,9 +441,14 @@ BA_ "VFrameFormat" BO_ 770 0;
       final got = <CanFrame>[];
       bus.frames.listen(got.add);
       await bus.open('demo', 500000, dataBitrate: 2000000);
-      await Future<void>.delayed(const Duration(milliseconds: 600));
+      // The 12-byte frame comes last, on the 50th tick; a busy machine skips
+      // ticks, so wait for it rather than for a fixed time.
+      bool short(CanFrame f) => f.fd && !f.brs && f.data.length == 12;
+      for (var i = 0; i < 200 && !got.any(short); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(got.where(short), isNotEmpty);
       expect(got.where((f) => f.fd && f.brs && f.data.length == 64), isNotEmpty);
-      expect(got.where((f) => f.fd && !f.brs && f.data.length == 12), isNotEmpty);
       // The generator keeps running, so pick the echo out of the traffic
       // rather than assuming it arrives last.
       await bus.send(fdFrame(0x7, seq(13)));
