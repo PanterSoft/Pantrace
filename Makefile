@@ -12,7 +12,7 @@ VERSION := $(shell sed -n 's/^version: *\([^+]*\).*/\1/p' pubspec.yaml)
 DEFINES := --dart-define=APP_VERSION=$(VERSION)
 
 .DEFAULT_GOAL := help
-.PHONY: help deps build run test analyze clean
+.PHONY: help deps build run check test analyze clean
 
 help: ## Show this help
 	@grep -E '^[a-z]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-8s %s\n", $$1, $$2}'
@@ -25,6 +25,8 @@ build: deps ## Release build for $(OS)
 
 run: deps ## Run on $(OS)
 	flutter run -d $(OS) $(DEFINES)
+
+check: analyze test ## Everything to pass before a merge: analysis, then tests
 
 test: deps ## Run tests (builds a local libserialport so SLCAN tests run for real; TZ has summer time)
 	@[ -f build/test/libserialport.$(if $(filter Darwin,$(UNAME)),dylib,so) ] || \

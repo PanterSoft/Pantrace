@@ -139,7 +139,8 @@ the status line says what to install.
 ## Build
 
 ```sh
-make test     # no hardware needed
+make check    # analysis and tests, before a merge; no hardware needed
+make test     # tests only
 make run      # picks macos / linux / windows from the host; override with OS=
 make build    # release bundle into build/<os>/
 ```
