@@ -12,6 +12,8 @@ Open-source CAN bus tracer with DBC decoding — the 10 % of CANoe most people
 actually use: watch the bus, name the messages, read the signals, poke a frame
 back. One Flutter codebase, no native plugin code.
 
+Project page: [pantersoft.de/en/projects/pantrace](https://pantersoft.de/en/projects/pantrace/)
+
 ## Features
 
 - **CAN FD** — per channel, *Advanced → Mode* picks classic CAN or an FD data
