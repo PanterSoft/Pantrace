@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 
 import 'src/can.dart';
 import 'src/dbc.dart';
+import 'src/licenses.dart';
 import 'src/log/log.dart';
 import 'src/registry.dart';
 import 'src/session.dart';
@@ -23,7 +24,12 @@ part 'ui/logging.dart';
 part 'ui/send.dart';
 part 'ui/toolbar.dart';
 
-void main() => runApp(const PantraceApp()); // coverage:ignore-line
+// coverage:ignore-start
+void main() {
+  registerLicenses();
+  runApp(const PantraceApp());
+}
+// coverage:ignore-end
 
 /// macOS wants app actions in the system menu bar; Flutter ships no native
 /// menu delegate for Windows/Linux, so those keep the toolbar overflow menu.
@@ -174,6 +180,13 @@ class _TracerPageState extends State<TracerPage> {
       openReleasePage();
     }
   }
+
+  void _showLicenses() => showLicensePage(
+        context: context,
+        applicationName: 'Pantrace',
+        applicationVersion: appVersion,
+        applicationLegalese: '© 2026 Nico Mattes, MIT License',
+      );
 
   void _snack(String msg) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
@@ -404,6 +417,7 @@ class _TracerPageState extends State<TracerPage> {
         ]),
         PlatformMenu(label: 'Help', menus: [
           PlatformMenuItem(label: 'Release Notes', onSelected: openReleasePage),
+          PlatformMenuItem(label: 'Licenses', onSelected: _showLicenses),
         ]),
       ];
 

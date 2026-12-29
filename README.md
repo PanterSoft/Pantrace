@@ -183,4 +183,9 @@ machine's architecture and installs it only if it matches that file.
 
 ## License
 
-MIT
+Pantrace is MIT licensed (see `LICENSE`). It uses
+[libserialport](https://sigrok.org/wiki/Libserialport), LGPL-3.0-or-later:
+source links and license texts are in `licenses/` and in the app under
+*Licenses* (macOS: *Help* menu, else the *More* menu), next to those of all
+other packages. After an update of `flutter_libserialport` or
+`libserialport`, correct the versions in `licenses/libserialport.txt`.

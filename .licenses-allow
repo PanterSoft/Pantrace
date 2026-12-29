@@ -1,0 +1,2 @@
+# License log, read by PanterSoft's licenses.py: packages outside the freely usable licenses, each with the reason.
+package Pub/libserialport LGPL-3.0  # 2026-12-29 Pantrace is open source, so it can be rebuilt with a changed library; native part is a separate file; notice in licenses/

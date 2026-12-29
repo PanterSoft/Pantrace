@@ -1107,6 +1107,12 @@ void main() {
       menus.select('Release Notes');
       expect(launched, ['open']);
 
+      menus.select('Licenses');
+      await tester.pumpAndSettle();
+      expect(find.byType(LicensePage), findsOneWidget);
+      Navigator.of(tester.element(find.byType(LicensePage))).pop();
+      await tester.pumpAndSettle();
+
       await tester.pump(const Duration(seconds: 5)); // export toast gone
 
       final tmp = Directory.systemTemp.createTempSync('pantrace_menu');
