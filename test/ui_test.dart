@@ -1110,6 +1110,9 @@ void main() {
       menus.select('Licenses');
       await tester.pumpAndSettle();
       expect(find.byType(LicensePage), findsOneWidget);
+      menus.select('Licenses'); // open already: no second page on top
+      await tester.pumpAndSettle();
+      expect(find.byType(LicensePage, skipOffstage: false), findsOneWidget);
       Navigator.of(tester.element(find.byType(LicensePage))).pop();
       await tester.pumpAndSettle();
 

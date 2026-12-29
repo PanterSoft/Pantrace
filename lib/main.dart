@@ -181,12 +181,17 @@ class _TracerPageState extends State<TracerPage> {
     }
   }
 
-  void _showLicenses() => showLicensePage(
-        context: context,
-        applicationName: 'Pantrace',
-        applicationVersion: appVersion,
-        applicationLegalese: '© 2026 Nico Mattes, MIT License',
-      );
+  void _showLicenses() {
+    // The macOS menu bar also works while a dialog or this page is open: a
+    // page on top of the install dialog would be closed in its place.
+    if (!ModalRoute.of(context)!.isCurrent) return;
+    showLicensePage(
+      context: context,
+      applicationName: 'Pantrace',
+      applicationVersion: appVersion,
+      applicationLegalese: '© 2026 Nico Mattes, MIT License',
+    );
+  }
 
   void _snack(String msg) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
