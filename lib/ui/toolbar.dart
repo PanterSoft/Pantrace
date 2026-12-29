@@ -300,6 +300,13 @@ class _ToolRow extends StatelessWidget {
                   title: Text('Releases'),
                   subtitle: Text('Pantrace $appVersion')),
             ),
+            PopupMenuItem(
+              value: state._showLicenses,
+              child: const ListTile(
+                  dense: true,
+                  leading: Icon(Icons.gavel),
+                  title: Text('Licenses')),
+            ),
           ],
         ),
     ]);

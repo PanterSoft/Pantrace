@@ -1,0 +1,23 @@
+Pantrace uses libserialport, a library covered by the GNU Lesser General
+Public License, version 3 or later (LGPL-3.0-or-later). It is unmodified.
+
+libserialport 0.1.1 (native library, a separate file that you may replace:
+libserialport.so, serialport.dll or libserialport.framework)
+Copyright (C) 2010-2012 Bert Vermeulen <bert@biot.com>
+Copyright (C) 2010-2015 Uwe Hermann <uwe@hermann-uwe.de>
+Copyright (C) 2013-2015, 2019 Martin Ling <martin-libserialport@earth.li>
+Copyright (C) 2013 Matthias Heidbrink <m-sigrok@heidbrink.biz>
+Copyright (C) 2014 Aurelien Jacobs <aurel@gnuage.org>
+Copyright (C) 2015 Uffe Jakobsen <uffe@uffe.org>
+Source: https://sigrok.org/download/source/libserialport/libserialport-0.1.1.tar.gz
+Source as built for Windows and Linux (third_party/libserialport):
+https://pub.dev/packages/flutter_libserialport/versions/0.6.0.tar.gz
+
+libserialport 0.3.0+1 (Dart binding, compiled into Pantrace)
+Source: https://pub.dev/packages/libserialport/versions/0.3.0+1.tar.gz
+
+To run Pantrace with a changed version of either, replace the native library
+or build Pantrace again: its complete source and build instructions are at
+https://github.com/PanterSoft/Pantrace
+
+The texts of the LGPL and of the GPL, which the LGPL refers to, follow.
