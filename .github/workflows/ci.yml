@@ -42,7 +42,7 @@ jobs:
         run: >
           flutter test test/log_test.dart test/fd_test.dart test/transmit_test.dart test/trace_test.dart
           test/dbc_test.dart test/session_test.dart test/app_test.dart test/small_window_test.dart
-          test/update_test.dart
+          test/update_test.dart test/licenses_test.dart
 
   # Every push to main releases. The version is the pubspec one while it has no
   # release yet (so a manual 1.1.0 is honoured), then the next patch. It is

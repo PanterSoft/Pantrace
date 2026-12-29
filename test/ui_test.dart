@@ -1107,6 +1107,15 @@ void main() {
       menus.select('Release Notes');
       expect(launched, ['open']);
 
+      menus.select('Licenses');
+      await tester.pumpAndSettle();
+      expect(find.byType(LicensePage), findsOneWidget);
+      menus.select('Licenses'); // open already: no second page on top
+      await tester.pumpAndSettle();
+      expect(find.byType(LicensePage, skipOffstage: false), findsOneWidget);
+      Navigator.of(tester.element(find.byType(LicensePage))).pop();
+      await tester.pumpAndSettle();
+
       await tester.pump(const Duration(seconds: 5)); // export toast gone
 
       final tmp = Directory.systemTemp.createTempSync('pantrace_menu');

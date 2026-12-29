@@ -12,6 +12,8 @@ Open-source CAN bus tracer with DBC decoding — the 10 % of CANoe most people
 actually use: watch the bus, name the messages, read the signals, poke a frame
 back. One Flutter codebase, no native plugin code.
 
+Project page: [pantersoft.de/en/projects/pantrace](https://pantersoft.de/en/projects/pantrace/)
+
 ## Features
 
 - **CAN FD** — per channel, *Advanced → Mode* picks classic CAN or an FD data
@@ -139,7 +141,8 @@ the status line says what to install.
 ## Build
 
 ```sh
-make test     # no hardware needed
+make check    # analysis and tests, before a merge; no hardware needed
+make test     # tests only
 make run      # picks macos / linux / windows from the host; override with OS=
 make build    # release bundle into build/<os>/
 ```
@@ -180,4 +183,9 @@ machine's architecture and installs it only if it matches that file.
 
 ## License
 
-MIT
+Pantrace is MIT licensed (see `LICENSE`). It uses
+[libserialport](https://sigrok.org/wiki/Libserialport), LGPL-3.0-or-later:
+source links and license texts are in `licenses/` and in the app under
+*Licenses* (macOS: *Help* menu, else the *More* menu), next to those of all
+other packages. After an update of `flutter_libserialport` or
+`libserialport`, correct the versions in `licenses/libserialport.txt`.

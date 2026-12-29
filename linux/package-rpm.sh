@@ -17,7 +17,7 @@ Name: pantrace
 Version: $(echo "$V" | tr - _)
 Release: 1
 Summary: Cross-platform CAN tracer with DBC decoding
-License: MIT
+License: MIT AND BSD-3-Clause AND LGPL-3.0-or-later
 URL: https://github.com/PanterSoft/Pantrace
 Requires: gtk3
 # The bundle ships its own Flutter engine and plugin libraries.
